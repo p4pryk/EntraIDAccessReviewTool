@@ -4,7 +4,7 @@
 
 **Make directory-role access reviews deliberate, visible and repeatable.**
 
-Inspect Microsoft Entra directory roles and assignments, preview a scoped access review, and require explicit confirmation before creating or deleting a review series. A small Python CLI built around Microsoft Graph, least privilege and clear operator control.
+Inspect Microsoft Entra directory roles and assignments, see which roles no review covers, preview a scoped access review, and require explicit confirmation before creating or deleting a review series. A small Python CLI built around Microsoft Graph, least privilege and clear operator control.
 
 [Quick start](#try-the-offline-demo) · [Screenshots](#see-it-in-action) · [Operating guide](docs/operations.md) · [Validation](VALIDATION.md) · [Changelog](CHANGELOG.md)
 
@@ -14,7 +14,7 @@ Privileged access deserves a clear review process. This tool makes the scope and
 
 | Inspect | Plan | Confirm |
 | --- | --- | --- |
-| List role definitions, direct active assignments and existing reviews. | Target one role, choose active or eligible user assignments, and specify reviewers and a schedule. | Inspect the full plan and type its exact confirmation phrase before a write. |
+| List role definitions, direct active assignments and existing reviews. See which roles have no review at all. | Target one role, choose active or eligible user assignments, and specify reviewers and a schedule. | Inspect the full plan and type its exact confirmation phrase before a write. |
 
 Dry run is the default. Automatic application of decisions, default decisions and email notifications are disabled. The tool does not change role assignments, accounts or group memberships.
 
@@ -42,7 +42,7 @@ source .venv/bin/activate
 
 ```bash
 python -m pip install -r requirements.txt
-python app.py --demo roles
+python app.py --demo coverage
 python examples/demo.py
 ```
 
@@ -52,19 +52,31 @@ The walkthrough runs the actual CLI through a complete fictional lifecycle: insp
 
 ### Inspect roles and assignments
 
-Readable tables keep names, IDs and review status together. Add `--json` to a read command for complete records suitable for scripts.
+Readable tables keep names, IDs and review status together. Filter with `roles --search`, `reviews --status` and `reviews --role`. Add `--json` to a read command for complete records suitable for scripts. Colors appear only in an interactive terminal; `NO_COLOR` turns them off.
 
-![Actual offline CLI output showing role definitions, principal assignment IDs and an existing review](docs/assets/inventory.png)
+![Actual offline CLI output showing role definitions, principal assignment IDs and an existing review with its schedule](docs/assets/inventory.png)
 
 ```bash
-python app.py --demo reviews
-python app.py --demo roles --json
+python app.py --demo reviews --status InProgress
+python app.py --demo roles --search operator --json
 python app.py --demo assignments --role 11111111-1111-4111-8111-111111111111
+```
+
+### Find the gaps
+
+`coverage` matches every role to the review definitions whose scope names it, so unreviewed roles stand out. `--gaps` lists only those; `--fail-on-gaps` exits with status 2 for scheduled checks. `details` reads one review in full: role, scope, schedule, reviewers, safeguards and each instance.
+
+![Offline coverage report with three roles without a review, followed by the details of one quarterly review and its two instances](docs/assets/coverage.png)
+
+```bash
+python app.py --demo coverage
+python app.py --demo coverage --gaps --fail-on-gaps
+python app.py --demo details 33333333-3333-4333-8333-333333333333
 ```
 
 ### Preview the change
 
-The summary exposes the target tenant, scope, schedule and safeguards. The complete payload follows it. `--apply` asks for a confirmation phrase bound to that specific plan; a wrong phrase sends no write.
+The summary exposes the target tenant, scope, schedule and safeguards, and warns when a review already targets the same role. The complete payload follows it. `--apply` asks for a confirmation phrase bound to that specific plan; a wrong phrase sends no write.
 
 ![Offline access review preview with eligible-user scope, quarterly schedule, disabled automatic decisions and full payload](docs/assets/change-preview.png)
 
@@ -89,7 +101,7 @@ The tool reviews user assignments to Microsoft Entra directory roles. The [opera
 
 ## Tested across Linux and Windows
 
-**82 automated tests pass on Python 3.11, 3.12 and 3.13, with 98.80% statement coverage.** GitHub Actions also checks code quality, runtime dependency advisories and secrets.
+**88 automated tests with 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks code quality, runtime dependency advisories and secrets.
 
 The test suite exercises the review lifecycle against a local HTTP Graph simulator, including pagination, throttling, exact confirmation and failure handling. Live read-only checks additionally verified directory-role definitions and direct assignments. See the [test results](VALIDATION.md) and [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml).
 

@@ -5,6 +5,8 @@ No tenant data, network calls or image-generation service is used.
 """
 
 import html
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -16,8 +18,23 @@ REVIEWER = "44444444-4444-4444-8444-444444444444"
 
 
 def capture(*args):
+    """Run the real CLI with its terminal colors enabled, as an operator sees it."""
+    env = {**os.environ, "FORCE_COLOR": "1"}
+    env.pop("NO_COLOR", None)
     return subprocess.check_output(  # noqa: S603 - fixed local CLI, no shell
-        [sys.executable, str(ROOT / "app.py"), "--demo", *args], cwd=ROOT, text=True, timeout=10
+        [sys.executable, str(ROOT / "app.py"), "--demo", *args],
+        cwd=ROOT,
+        text=True,
+        timeout=10,
+        env=env,
+        encoding="utf-8",
+    )
+
+
+def render(output):
+    """Escape the capture, then map the CLI's own SGR color codes to CSS classes."""
+    return re.sub(
+        r"\x1b\[(\d+)m(.*?)\x1b\[0m", r'<span class="a\1">\2</span>', html.escape(output), flags=re.S
     )
 
 
@@ -25,7 +42,7 @@ def terminal(command, output, title="Offline demo", extra=""):
     return (
         f'<section class="terminal {extra}"><div class="bar"><span class="dots">● ● ●</span>'
         f'{html.escape(title)}</div><div class="content"><div class="command">'
-        f"$ {html.escape(command)}</div><pre>{html.escape(output)}</pre></div></section>"
+        f"$ {html.escape(command)}</div><pre>{render(output)}</pre></div></section>"
     )
 
 
@@ -35,13 +52,15 @@ def page(name, title, body, height):
         '<!doctype html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>{html.escape(title)}</title><style>{style}</style>"
-        f'<body style="height:{height}px"><main>{body}</main></body></html>'
+        f'<body style="min-height:{height}px"><main>{body}</main></body></html>'
     )
     (ASSETS / f"{name}.html").write_text(output, encoding="utf-8")
 
 
 def run():
     roles = capture("roles")
+    gaps = capture("coverage")
+    details = capture("details", "33333333-3333-4333-8333-333333333333")
     reviews = capture("reviews")
     assignments = capture("assignments", "--role", ROLE)
     plan = capture(
@@ -62,9 +81,9 @@ def run():
         '<div class="hero"><div class="intro"><div class="tag">IDENTITY &amp; ACCESS GOVERNANCE</div>'
         "<h1>Inspect access.<br>Review scope.<br><em>Confirm changes.</em></h1>"
         "<p>A local Microsoft Graph CLI for deliberate<br>directory-role access reviews.</p>"
-        '<div class="pills"><span>Dry run by default</span><span>Offline demo</span></div>'
+        '<div class="pills"><span>Coverage gaps at a glance</span><span>Dry run by default</span><span>Offline demo</span></div>'
         '<div class="small">Python 3.11–3.13 · Microsoft Graph v1.0</div></div>'
-        + terminal("python app.py --demo roles", roles, "Role inventory / fictional data")
+        + terminal("python app.py --demo coverage", gaps, "Review coverage / fictional data")
         + '</div><div class="bottom"><span>Explicit scope. Explicit reviewers. Explicit confirmation.</span>'
         "<span>p4pryk / EntraIDAccessReviewTool</span></div>"
     )
@@ -80,9 +99,23 @@ def run():
         + "</div>"
         + footer
     )
-    page("inventory", "Inspect roles, assignments and review definitions", inventory, 1300)
+    page("inventory", "Inspect roles, assignments and review definitions", inventory, 900)
+    cover = (
+        '<div class="eyebrow">02 / FIND THE GAPS</div><h2>Know which roles nobody reviews.</h2>'
+        "<p>Every role matched to the reviews that target it. One review, read in full.</p>"
+        '<div class="stack">'
+        + terminal("python app.py --demo coverage", gaps, "Review coverage by role")
+        + terminal(
+            "python app.py --demo details 33333333-3333-4333-8333-333333333333",
+            details,
+            "One review: scope, schedule, safeguards and instances",
+        )
+        + "</div>"
+        + footer
+    )
+    page("coverage", "Find roles without an access review", cover, 900)
     preview = (
-        '<div class="eyebrow">02 / PREVIEW</div><h2>Understand the change before it happens.</h2>'
+        '<div class="eyebrow">03 / PREVIEW</div><h2>Understand the change before it happens.</h2>'
         "<p>One role. Explicit reviewers. A tenant-bound confirmation phrase.</p>"
         '<div class="preview-grid"><div>'
         + terminal(
@@ -97,8 +130,8 @@ def run():
         + "</div>"
         + footer
     )
-    page("change-preview", "Preview a scoped access review", preview, 1280)
-    print("Generated 3 self-contained visual source pages from real offline CLI output.")
+    page("change-preview", "Preview a scoped access review", preview, 900)
+    print("Generated 4 self-contained visual source pages from real offline CLI output.")
 
 
 if __name__ == "__main__":

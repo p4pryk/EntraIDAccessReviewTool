@@ -6,7 +6,9 @@
 
 ```bash
 python app.py --help
-python app.py --demo reviews
+python app.py --demo roles --search operator
+python app.py --demo reviews --status InProgress
+python app.py --demo coverage --gaps
 python app.py --demo assignments --role 11111111-1111-4111-8111-111111111111
 python app.py --demo details 33333333-3333-4333-8333-333333333333
 python app.py --demo create \
@@ -16,7 +18,11 @@ python app.py --demo create \
 python app.py --demo delete 33333333-3333-4333-8333-333333333333 --dry-run
 ```
 
-Read commands show compact tables by default. Add `--json` after `roles`, `reviews`, `assignments` or `details` to receive JSON with no banner; full IDs and fields are preserved. Running `python app.py` without arguments shows help without authentication.
+Read commands show compact tables by default. Add `--json` after `roles`, `reviews`, `coverage`, `assignments` or `details` to receive JSON with no banner; full IDs and fields are preserved. `roles --search TEXT` filters by name; `reviews --status STATUS` and `reviews --role ROLE_UUID` filter definitions. `details` prints a summary and an instance table.
+
+`coverage` pairs each role definition with the review definitions whose scope query names that role UUID. `--gaps` lists only roles without one; `--fail-on-gaps` exits with status 2 when any role has none, which suits a scheduled check. Coverage means a definition exists: it does not prove that a review is current, complete, or that its decisions were applied. Reviews of groups that hold a role are not matched.
+
+Color is used only when standard output is a terminal. Set `NO_COLOR=1` to disable it or `FORCE_COLOR=1` to keep it when piping. JSON output is never colored. Running `python app.py` without arguments shows help without authentication.
 
 Use one role per create. Repeat `--reviewer USER_UUID` for up to ten explicit reviewers. UUID syntax is checked locally; reviewer existence, eligibility and independence must be verified by the operator. The service can reject invalid reviewer objects. Automatic self-review and bulk creation have been removed.
 
@@ -32,7 +38,8 @@ Live mode is opt-in: omit `--demo`. Configure a Microsoft Entra app registration
 | --- | --- |
 | `roles`, `assignments` | `RoleManagement.Read.Directory` |
 | `reviews`, `details`, deletion preview | `AccessReview.Read.All` |
-| Creation preview (reads role definition) | `RoleManagement.Read.Directory` |
+| `coverage` | `RoleManagement.Read.Directory` + `AccessReview.Read.All` |
+| Creation preview (reads role definition) | `RoleManagement.Read.Directory`; the duplicate warning also needs `AccessReview.Read.All` and reports "Not checked" without it |
 | Create | `RoleManagement.Read.Directory` + `AccessReview.ReadWrite.All` |
 | Delete | `AccessReview.ReadWrite.All` |
 

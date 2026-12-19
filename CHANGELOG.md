@@ -12,6 +12,15 @@
 - Add unit tests, a loopback HTTP integration test, subprocess smoke tests and CI security checks.
 - Document minimum application permissions, operating boundaries, migration and live-test limitations.
 
+### Coverage, filters and readable details — 2026-12-19
+
+- Add `coverage`: match each role to the review definitions that target it, with `--gaps` and a `--fail-on-gaps` exit status.
+- Add `roles --search`, `reviews --status` and `reviews --role`; show role type and review schedule in tables.
+- Make `details` print a readable summary and an instance table; `--json` keeps the full record.
+- Warn in the creation preview when a review already targets the same role.
+- Add terminal colors for interactive use, honoring `NO_COLOR` and `FORCE_COLOR`; piped and JSON output are unchanged plain text.
+- Extend the fictional fixture with more roles, assignments and review instances; add a coverage visual and colored README screenshots.
+
 ### Live read validation
 
 - Remove `appScopeId` from the directory role-assignment projection after the live directory endpoint rejected it with HTTP 400. Preserve `directoryScopeId` and keep application-specific scopes out of the directory inventory query.

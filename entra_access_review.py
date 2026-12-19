@@ -261,6 +261,48 @@ def build_payload(role, reviewer_ids, frequency, start, assignment="all"):
     }
 
 
+def schedule_label(review):
+    """Describe a definition's recurrence. Remote data: tolerate missing or odd shapes."""
+    settings = review.get("settings")
+    recurrence = settings.get("recurrence") if isinstance(settings, dict) else None
+    if not isinstance(recurrence, dict):
+        return "-"
+    pattern = recurrence.get("pattern")
+    if not isinstance(pattern, dict):
+        return "One-time"
+    kind, interval = pattern.get("type"), pattern.get("interval")
+    if kind == "weekly":
+        return "Weekly" if interval in (None, 1) else f"Every {interval} weeks"
+    if kind in ("absoluteMonthly", "relativeMonthly"):
+        named = {1: "Monthly", 3: "Quarterly", 6: "Every six months", 12: "Yearly"}
+        return named.get(interval, f"Every {interval} months")
+    return str(kind or "Recurring")
+
+
+def reviews_for_role(reviews, role_id):
+    """Definitions whose scope query names this role. Group or app reviews never match."""
+    role_id = guid(role_id)
+    matches = []
+    for review in reviews:
+        scope = review.get("scope")
+        query = scope.get("query") if isinstance(scope, dict) else None
+        if isinstance(query, str) and role_id in query.lower():
+            matches.append(review)
+    return matches
+
+
+def coverage(roles, reviews):
+    """Pair every role with the review definitions that target it."""
+    rows = []
+    for role in roles:
+        try:
+            matches = reviews_for_role(reviews, role.get("id"))
+        except ReviewError:
+            matches = []
+        rows.append({"role": role, "reviews": matches, "covered": bool(matches)})
+    return rows
+
+
 def create_plan(client, tenant, role_id, reviewers, frequency, start, assignment):
     role_id = guid(role_id)
     role = client.request("GET", f"{ROLES}/{role_id}")
@@ -333,7 +375,8 @@ class DemoClient(GraphClient):
                 return copy.deepcopy(row)
             return {"value": copy.deepcopy(self.data["reviews"])}
         elif path.endswith("/instances"):
-            return {"value": []}
+            review_id = path.rsplit("/", 2)[-2]
+            return {"value": copy.deepcopy(self.data.get("instances", {}).get(review_id, []))}
         else:
             rows = self.data["reviews"]
         row = next((r for r in rows if r["id"] == path.rsplit("/", 1)[-1]), None)

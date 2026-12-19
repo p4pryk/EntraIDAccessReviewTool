@@ -3,11 +3,21 @@
     {
       "id": "11111111-1111-4111-8111-111111111111",
       "displayName": "Demo Security Reader",
-      "isBuiltIn": false
+      "isBuiltIn": true
     },
     {
       "id": "22222222-2222-4222-8222-222222222222",
       "displayName": "Demo Privileged Operator",
+      "isBuiltIn": true
+    },
+    {
+      "id": "88888888-8888-4888-8888-888888888888",
+      "displayName": "Demo Helpdesk Administrator",
+      "isBuiltIn": true
+    },
+    {
+      "id": "99999999-9999-4999-8999-999999999999",
+      "displayName": "Demo Billing Auditor",
       "isBuiltIn": false
     }
   ],
@@ -20,14 +30,65 @@
         "@odata.type": "#microsoft.graph.accessReviewQueryScope",
         "query": "/roleManagement/directory/roleDefinitions/22222222-2222-4222-8222-222222222222",
         "queryType": "MicrosoftGraph"
+      },
+      "reviewers": [
+        {
+          "query": "/users/44444444-4444-4444-8444-444444444444",
+          "queryType": "MicrosoftGraph"
+        }
+      ],
+      "settings": {
+        "defaultDecisionEnabled": false,
+        "autoApplyDecisionsEnabled": false,
+        "mailNotificationsEnabled": false,
+        "instanceDurationInDays": 7,
+        "recurrence": {
+          "pattern": {
+            "type": "absoluteMonthly",
+            "interval": 3,
+            "dayOfMonth": 1
+          },
+          "range": {
+            "type": "noEnd",
+            "startDate": "2026-07-01"
+          }
+        }
       }
     }
   ],
+  "instances": {
+    "33333333-3333-4333-8333-333333333333": [
+      {
+        "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+        "status": "Completed",
+        "startDateTime": "2026-07-01T00:00:00Z",
+        "endDateTime": "2026-07-08T00:00:00Z"
+      },
+      {
+        "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000002",
+        "status": "InProgress",
+        "startDateTime": "2026-10-01T00:00:00Z",
+        "endDateTime": "2026-10-08T00:00:00Z"
+      }
+    ]
+  },
   "assignments": [
     {
       "id": "66666666-6666-4666-8666-666666666666",
       "principalId": "77777777-7777-4777-8777-777777777777",
       "roleDefinitionId": "11111111-1111-4111-8111-111111111111",
+      "directoryScopeId": "/"
+    },
+    {
+      "id": "66666666-6666-4666-8666-666666666667",
+      "principalId": "55555555-5555-4555-8555-555555555555",
+      "roleDefinitionId": "11111111-1111-4111-8111-111111111111",
+      "directoryScopeId": "/administrativeUnits/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "66666666-6666-4666-8666-666666666668",
+      "principalId": "44444444-4444-4444-8444-444444444444",
+      "roleDefinitionId": "22222222-2222-4222-8222-222222222222",
       "directoryScopeId": "/"
     }
   ]

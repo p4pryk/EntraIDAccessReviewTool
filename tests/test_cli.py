@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from app import main
-from entra_access_review import DemoClient, confirmation, create_plan
+from entra_access_review import DemoClient, ReviewError, confirmation, create_plan
 from test_core import REVIEW, REVIEWER, ROLE
 
 CREATE = ["--demo", "create", "--role", ROLE, "--reviewer", REVIEWER]
@@ -123,3 +123,76 @@ def test_empty_inventory_and_long_names(capsys):
 def test_no_arguments_shows_help_without_credentials(capsys):
     assert main([]) == 0
     assert "usage:" in capsys.readouterr().out
+
+
+PRIVILEGED = "22222222-2222-4222-8222-222222222222"
+
+
+def test_coverage_reports_gaps_and_exit_status(capsys):
+    assert main(["--demo", "coverage"]) == 0
+    output = capsys.readouterr().out
+    assert "1 of 4 role(s) have a review; 3 without." in output
+    assert output.count("NO REVIEW") == 3 and "Covered" in output
+    assert main(["--demo", "coverage", "--gaps", "--fail-on-gaps"]) == 2
+    assert "Covered" not in capsys.readouterr().out
+    assert main(["--demo", "coverage", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [row["covered"] for row in rows] == [False, True, False, False]
+    client = DemoClient()
+    client.data["roles"] = client.data["roles"][1:2]
+    assert main(["--demo", "coverage", "--fail-on-gaps"], client=client) == 0
+
+
+def test_inventory_filters(capsys):
+    assert main(["--demo", "roles", "--search", "PRIV", "--json"]) == 0
+    assert [r["id"] for r in json.loads(capsys.readouterr().out)] == [PRIVILEGED]
+    assert main(["--demo", "reviews", "--status", "inprogress", "--role", PRIVILEGED]) == 0
+    assert "Quarterly" in capsys.readouterr().out
+    assert main(["--demo", "reviews", "--status", "Completed"]) == 0
+    assert "No results." in capsys.readouterr().out
+    assert main(["--demo", "reviews", "--role", ROLE, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_details_summary_and_instances(capsys):
+    assert main(["--demo", "details", REVIEW]) == 0
+    output = capsys.readouterr().out
+    assert "Quarterly / starts 2026-07-01" in output
+    assert "Role         " + PRIVILEGED in output
+    assert "2 instance(s)" in output and "2026-10-08" in output
+    client = DemoClient()
+    client.data["instances"] = {}
+    client.data["reviews"][0].update(scope="odd", settings={"autoApplyDecisionsEnabled": True})
+    assert main(["--demo", "details", REVIEW], client=client) == 0
+    output = capsys.readouterr().out
+    assert "No instances yet." in output and "Auto-apply ON" in output
+
+
+def test_create_preview_warns_about_existing_review(capsys):
+    args = ["--demo", "create", "--role", PRIVILEGED, "--reviewer", REVIEWER]
+    assert main(args) == 0
+    assert "WARNING: 1 review(s) already target this role: " + REVIEW in capsys.readouterr().out
+    assert main(CREATE) == 0
+    assert "No review targets this role yet." in capsys.readouterr().out
+
+    class RoleOnly(DemoClient):
+        def reviews(self):
+            raise ReviewError("Graph HTTP 403. Check application permissions, consent and licensing.")
+
+    assert main(args, client=RoleOnly()) == 0
+    assert "Not checked" in capsys.readouterr().out
+
+
+def test_color_is_opt_in_and_never_passes_remote_controls(capsys, monkeypatch):
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    client = DemoClient()
+    client.data["roles"][0]["displayName"] = "evil\x1b[2J"
+    assert main(["--demo", "coverage"], client=client) == 0
+    output = capsys.readouterr().out
+    assert "\x1b[33mNO REVIEW\x1b[0m" in output and "\x1b[2J" not in output
+    assert main(["--demo", "roles", "--json"], client=client) == 0
+    assert "\x1b" not in capsys.readouterr().out
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert main(["--demo", "coverage"]) == 0
+    assert "\x1b" not in capsys.readouterr().out
+    assert main(["--demo", "details", "not-a-uuid"]) == 1

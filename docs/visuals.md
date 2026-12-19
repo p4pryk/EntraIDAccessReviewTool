@@ -1,6 +1,6 @@
 # Reproduce the README visuals
 
-The three README images are screenshots of local presentation pages populated with **captured output from the actual offline CLI**. They use fictional fixtures; no live tenant data is included. The cover adds editorial typography around a real role inventory. The inventory presents three actual read commands. The change preview splits one actual command's summary and full JSON payload into two columns without changing their content.
+The four README images are screenshots of local presentation pages populated with **captured output from the actual offline CLI**. They use fictional fixtures; no live tenant data is included. The cover adds editorial typography around a real role inventory. The inventory presents three actual read commands. The coverage image presents the coverage report and one review's details. Terminal colors are the CLI's own: the builder runs it with `FORCE_COLOR=1` and maps its color codes to CSS. The change preview splits one actual command's summary and full JSON payload into two columns without changing their content.
 
 Sources are kept beside the PNGs in `docs/assets/`. No external fonts, stock photographs, telemetry, AI-generated product screens or hosted assets are used.
 
@@ -11,13 +11,14 @@ python scripts/build_readme_assets.py
 python examples/demo.py > examples/demo-transcript.txt
 ```
 
-Open each generated HTML file in a browser and capture at these viewport sizes:
+Open each generated HTML file in a browser at a 1600-pixel-wide viewport and capture the full page:
 
-| Source | Viewport | Output |
+| Source | Page size | Output |
 | --- | --- | --- |
 | `docs/assets/readme-hero.html` | 1600 × 760 | `docs/assets/readme-hero.png` |
-| `docs/assets/inventory.html` | 1600 × 1300 | `docs/assets/inventory.png` |
-| `docs/assets/change-preview.html` | 1600 × 1280 | `docs/assets/change-preview.png` |
+| `docs/assets/inventory.html` | 1600 × 1363 | `docs/assets/inventory.png` |
+| `docs/assets/coverage.html` | 1600 × 1387 | `docs/assets/coverage.png` |
+| `docs/assets/change-preview.html` | 1600 × 1253 | `docs/assets/change-preview.png` |
 
 For example, with the separately installed `agent-browser` utility:
 
@@ -28,4 +29,4 @@ agent-browser --session entra-docs screenshot /ABSOLUTE_REPO_PATH/docs/assets/re
 agent-browser --session entra-docs close
 ```
 
-Repeat for the inventory and change-preview files at their respective viewport sizes. Inspect the images for clipped text and incorrect line wrapping before committing. The visual tool is not a runtime dependency of the access review CLI.
+Repeat for the inventory, coverage and change-preview files at their respective sizes. Inspect the images for clipped text and incorrect line wrapping before committing. The visual tool is not a runtime dependency of the access review CLI.

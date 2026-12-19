@@ -6,6 +6,7 @@ Validated on 2026-10-17 for `p4pryk/EntraIDAccessReviewTool`.
 
 | Environment | Python | Result |
 | --- | --- | --- |
+| Local Linux, current suite with `coverage`, filters and colors | 3.13 | 88 tests passed, 99.37% statement coverage |
 | GitHub Actions / Linux | 3.11, 3.12, 3.13 | 82 tests passed per version |
 | GitHub Actions / Windows | 3.11, 3.12, 3.13 | 82 tests passed per version |
 | Local macOS ARM64 | 3.11, 3.12, 3.13 | 82 tests passed per version |

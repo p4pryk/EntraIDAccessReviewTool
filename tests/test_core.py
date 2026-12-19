@@ -333,3 +333,26 @@ def test_invalid_url_and_unknown_demo_resource():
     session.request.assert_not_called()
     with pytest.raises(ReviewError, match="404"):
         DemoClient().details(REVIEWER)
+
+
+def test_schedule_labels_and_role_matching_tolerate_remote_shapes():
+    from entra_access_review import coverage, reviews_for_role, schedule_label
+
+    def review(pattern):
+        return {"settings": {"recurrence": {"pattern": pattern}}}
+
+    assert schedule_label({}) == "-"
+    assert schedule_label({"settings": {"recurrence": {}}}) == "One-time"
+    assert schedule_label(review({"type": "weekly", "interval": 1})) == "Weekly"
+    assert schedule_label(review({"type": "weekly", "interval": 2})) == "Every 2 weeks"
+    assert schedule_label(review({"type": "absoluteMonthly", "interval": 6})) == "Every six months"
+    assert schedule_label(review({"type": "absoluteMonthly", "interval": 5})) == "Every 5 months"
+    assert schedule_label(review({"type": "absoluteYearly"})) == "absoluteYearly"
+    reviews = [
+        {"id": 1, "scope": {"query": f"/x?$filter=(roleDefinitionId eq '{ROLE.upper()}')"}},
+        {"id": 2, "scope": {"query": "/groups/abc/transitiveMembers"}},
+        {"id": 3, "scope": None},
+    ]
+    assert [r["id"] for r in reviews_for_role(reviews, ROLE)] == [1]
+    rows = coverage([{"id": ROLE}, {"id": "not-a-uuid"}, {}], reviews)
+    assert [row["covered"] for row in rows] == [True, False, False]
