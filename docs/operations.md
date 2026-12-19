@@ -31,7 +31,7 @@ Read commands show compact tables by default. Add `--json` after `overview`, `ro
 
 Coverage means a definition exists: it does not prove that a review is current, complete, or that its decisions were applied. Reviews of groups that hold a role are not matched.
 
-Color is used only when standard output is a terminal. Set `NO_COLOR=1` to disable it or `FORCE_COLOR=1` to keep it when piping. JSON output is never colored. Running `python app.py` without arguments shows help without authentication.
+Color is used only when standard output is a terminal. Set `NO_COLOR=1` to disable it or `FORCE_COLOR=1` to keep it when piping. `--color always|never`, placed before the command, overrides both. JSON output is never colored. Running `python app.py` without arguments shows help without authentication.
 
 Use one role per create. Repeat `--reviewer USER_UUID` for up to ten explicit reviewers. UUID syntax is checked locally; reviewer existence, eligibility and independence must be verified by the operator. The service can reject invalid reviewer objects. Automatic self-review and bulk creation have been removed.
 

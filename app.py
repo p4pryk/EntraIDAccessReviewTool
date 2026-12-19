@@ -29,6 +29,12 @@ def parser():
         epilog="Start with: python app.py --demo overview",
     )
     root.add_argument("--demo", action="store_true", help="Fictional data; no login or network")
+    root.add_argument(
+        "--color",
+        choices=("auto", "always", "never"),
+        default="auto",
+        help="Terminal colors; auto colors only an interactive terminal",
+    )
     commands = root.add_subparsers(dest="command", required=True, metavar="COMMAND")
     overview = commands.add_parser("overview", help="Tenant summary: roles, reviews and coverage gaps")
     roles = commands.add_parser("roles", help="List role definitions (no risk classification)")
@@ -110,8 +116,10 @@ STATUS_COLORS = {
 }
 
 
-def use_color(stream):
-    """Color only for people: a terminal, or an explicit FORCE_COLOR. NO_COLOR always wins."""
+def use_color(stream, choice="auto"):
+    """Color only for people: a terminal, or an explicit request. NO_COLOR beats FORCE_COLOR."""
+    if choice != "auto":
+        return choice == "always"
     if os.environ.get("NO_COLOR"):
         return False
     if os.environ.get("FORCE_COLOR"):
@@ -479,7 +487,7 @@ def main(argv=None, *, client=None, input_fn=input):
             client = DemoClient() if args.demo else GraphClient(get_token())
         args.json = getattr(args, "json", False)
         quiet = args.json or getattr(args, "csv", False)
-        color = use_color(sys.stdout)
+        color = use_color(sys.stdout, args.color)
         if not quiet:
             mode = paint("DEMO / NO NETWORK", "green", color) if args.demo else "LIVE / " + tenant
             print(paint("ENTRA ID ACCESS REVIEW", "bold", color) + " | " + mode)

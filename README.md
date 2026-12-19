@@ -114,7 +114,7 @@ The tool reviews user assignments to Microsoft Entra directory roles. The [opera
 
 ## Tested across Linux and Windows
 
-**94 automated tests with 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks code quality, runtime dependency advisories and secrets.
+**95 automated tests with 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks code quality, runtime dependency advisories and secrets.
 
 The test suite exercises the review lifecycle against a local HTTP Graph simulator, including pagination, throttling, exact confirmation and failure handling. Live read-only checks additionally verified directory-role definitions and direct assignments. See the [test results](VALIDATION.md) and [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml).
 

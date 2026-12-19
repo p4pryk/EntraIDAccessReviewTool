@@ -308,3 +308,13 @@ def test_create_options_are_visible_in_the_plan(capsys):
         assert main([*CREATE, *bad]) == 1
     assert main([*CREATE, "--duration", "30"]) == 0
     assert '"endDate": "2026-11-16"' in capsys.readouterr().out
+
+
+def test_color_flag_overrides_environment(capsys, monkeypatch):
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert main(["--color", "always", "--demo", "overview"]) == 0
+    assert "\x1b[1mOVERVIEW\x1b[0m" in capsys.readouterr().out
+    monkeypatch.delenv("NO_COLOR")
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert main(["--color", "never", "--demo", "overview"]) == 0
+    assert "\x1b" not in capsys.readouterr().out

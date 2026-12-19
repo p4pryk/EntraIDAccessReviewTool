@@ -18,7 +18,7 @@
 - Add `roles --search`, `reviews --status` and `reviews --role`; show role type and review schedule in tables.
 - Make `details` print a readable summary and an instance table; `--json` keeps the full record.
 - Warn in the creation preview when a review already targets the same role.
-- Add terminal colors for interactive use, honoring `NO_COLOR` and `FORCE_COLOR`; piped and JSON output are unchanged plain text.
+- Add terminal colors for interactive use, honoring `NO_COLOR`, `FORCE_COLOR` and a `--color` option; piped and JSON output are unchanged plain text.
 - Add `overview`: a one-screen tenant summary with coverage and status bars and the roles still lacking a review.
 - Add `decisions`: reviewer decisions for a review instance, with progress and an outcome tally.
 - Add `report`: a self-contained, script-free HTML coverage report with light and dark styles.
