@@ -6,7 +6,12 @@
 
 ```bash
 python app.py --help
-python app.py --demo reviews
+python app.py --demo overview --assignments
+python app.py --demo roles --search operator
+python app.py --demo reviews --status InProgress
+python app.py --demo coverage --gaps --assignments
+python app.py --demo decisions 33333333-3333-4333-8333-333333333333
+python app.py --demo report --assignments --deep --out access-review-report.html
 python app.py --demo assignments --role 11111111-1111-4111-8111-111111111111
 python app.py --demo details 33333333-3333-4333-8333-333333333333
 python app.py --demo create \
@@ -16,11 +21,23 @@ python app.py --demo create \
 python app.py --demo delete 33333333-3333-4333-8333-333333333333 --dry-run
 ```
 
-Read commands show compact tables by default. Add `--json` after `roles`, `reviews`, `assignments` or `details` to receive JSON with no banner; full IDs and fields are preserved. Running `python app.py` without arguments shows help without authentication.
+Read commands show compact tables by default. Add `--json` after `overview`, `roles`, `reviews`, `coverage`, `assignments`, `details` or `decisions` to receive JSON with no banner; full IDs and fields are preserved. `--csv` on the list commands prints the table columns as CSV; cells that a spreadsheet could run as a formula are prefixed with a quote. `roles --search TEXT` filters by name and `roles --type builtin|custom` by kind; `reviews --status STATUS` and `reviews --role ROLE_UUID` filter definitions. `details` prints a summary and an instance table.
+
+`coverage` pairs each role definition with the review definitions whose scope query names that role UUID. `--gaps` lists only roles without one; `--fail-on-gaps` exits with status 2 when any role has none, which suits a scheduled check. `overview` shows the same picture as a one-screen summary. `--assignments` on either command counts direct active assignments per role, at the cost of one extra request per role, so the roles with the most unreviewed access come first.
+
+`decisions REVIEW_ID` lists the decision items of the latest instance: principal, decision, recommendation, reviewer and justification. Use `--instance` for an earlier one and `--decision` to filter. The decision endpoint follows Microsoft's documentation and is exercised against the offline fixture; it has not been checked against a live tenant.
+
+`report` writes a static HTML file (`--out`, default `access-review-report.html`). `--assignments` adds counts and `--deep` adds each review's latest instance and decision progress, at one to two extra requests per review. The file contains no scripts and no external references, and all tenant text is HTML-escaped. An existing file is kept unless `--force` is given. The report holds tenant data: store and share it accordingly.
+
+Coverage means a definition exists: it does not prove that a review is current, complete, or that its decisions were applied. Reviews of groups that hold a role are not matched.
+
+Color is used only when standard output is a terminal. Set `NO_COLOR=1` to disable it or `FORCE_COLOR=1` to keep it when piping. `--color always|never`, placed before the command, overrides both. JSON output is never colored. Running `python app.py` without arguments shows help without authentication.
 
 Use one role per create. Repeat `--reviewer USER_UUID` for up to ten explicit reviewers. UUID syntax is checked locally; reviewer existence, eligibility and independence must be verified by the operator. The service can reject invalid reviewer objects. Automatic self-review and bulk creation have been removed.
 
 `create` and `delete` are dry runs by default. Add `--apply` to print the complete plan and require an exact typed phrase (`POST <plan hash>` or `DELETE <plan hash>`). The hash covers the tenant, target and payload. A wrong phrase or EOF sends no write. A delete removes the **entire review series**; the tool rereads its definition immediately before deletion and aborts if it changed. This check is not atomic: Graph offers no transaction across the preview and delete.
+
+Create options: `--name TEXT` replaces the default `Review: <role name>` (1–120 characters, no control characters). `--duration DAYS` sets how long each review stays open; it must fit inside the interval (weekly up to 6, monthly 27, quarterly 89, half-yearly and one-time 180). `--end YYYY-MM-DD` stops a recurring series after that date; without it the series has no end. All three are part of the plan hash.
 
 Schedules: one-time (default, seven days), weekly (three-day review), monthly, quarterly and every six months (seven-day review). The start date is UTC today in live mode. One-time reviews omit the recurrence pattern; repeating reviews use only the access-review-supported weekly/monthly properties. Monthly schedules use the start day; use days 1–28 when a date must exist in every month. Recurring series have no end date; this is visible in the plan.
 
@@ -31,8 +48,9 @@ Live mode is opt-in: omit `--demo`. Configure a Microsoft Entra app registration
 | Operation | Least application permissions needed by this tool |
 | --- | --- |
 | `roles`, `assignments` | `RoleManagement.Read.Directory` |
-| `reviews`, `details`, deletion preview | `AccessReview.Read.All` |
-| Creation preview (reads role definition) | `RoleManagement.Read.Directory` |
+| `reviews`, `details`, `decisions`, deletion preview | `AccessReview.Read.All` |
+| `overview`, `report`, `coverage` | `RoleManagement.Read.Directory` + `AccessReview.Read.All` |
+| Creation preview (reads role definition) | `RoleManagement.Read.Directory`; the duplicate warning also needs `AccessReview.Read.All` and reports "Not checked" without it |
 | Create | `RoleManagement.Read.Directory` + `AccessReview.ReadWrite.All` |
 | Delete | `AccessReview.ReadWrite.All` |
 
@@ -71,7 +89,7 @@ Automatic application of decisions, default decisions, email notifications and r
 - Writes are never replayed after network errors or 5xx. Their outcome can be unknown: inspect the review list before retrying to avoid duplicate creation. Authentication is not retried.
 - Errors expose HTTP status and a safe hint, not remote response bodies, tokens, exception URLs or client secrets. JSON output escapes terminal controls from remote names.
 
-This is a trusted-user terminal program with no HTTP listener, HTML renderer, session cookies or shared web login. Browser CSRF/XSS controls therefore do not apply. The OS account and app registration define the trust boundary; confirmation is an operator safeguard, not an authorization boundary against someone who can edit the Python code. Live output contains tenant data: protect redirected output and avoid publishing it.
+This is a trusted-user terminal program with no HTTP listener, session cookies or shared web login. Its only HTML is the static `report` file, which carries a content security policy that blocks scripts and all network loads. Browser CSRF/XSS controls therefore do not apply. The OS account and app registration define the trust boundary; confirmation is an operator safeguard, not an authorization boundary against someone who can edit the Python code. Live output contains tenant data: protect redirected output and avoid publishing it.
 
 ## Verification
 
@@ -79,7 +97,7 @@ This is a trusted-user terminal program with no HTTP listener, HTML renderer, se
 python -m pip install -r requirements-dev.txt
 python -m ruff check .
 python -m ruff format --check .
-python -m pytest --cov=app --cov=entra_access_review --cov-fail-under=90
+python -m pytest --cov=app --cov=report --cov=entra_access_review --cov-fail-under=90
 python -m pip_audit -r requirements.txt --progress-spinner off
 # Install gitleaks separately, then:
 gitleaks git . --redact --no-banner
@@ -94,7 +112,7 @@ CI runs tests on Python 3.11–3.13 on Linux and Windows, checks formatting, aud
 Verified against official Microsoft documentation on 2026-10-17:
 
 - [List role definitions](https://learn.microsoft.com/en-us/graph/api/rbacapplication-list-roledefinitions?view=graph-rest-1.0) and [role assignments](https://learn.microsoft.com/en-us/graph/api/rbacapplication-list-roleassignments?view=graph-rest-1.0).
-- [List review definitions](https://learn.microsoft.com/en-us/graph/api/accessreviewset-list-definitions?view=graph-rest-1.0), [create](https://learn.microsoft.com/en-us/graph/api/accessreviewset-post-definitions?view=graph-rest-1.0), [delete](https://learn.microsoft.com/en-us/graph/api/accessreviewscheduledefinition-delete?view=graph-rest-1.0) and [instances](https://learn.microsoft.com/en-us/graph/api/accessreviewscheduledefinition-list-instances?view=graph-rest-1.0).
+- [List review definitions](https://learn.microsoft.com/en-us/graph/api/accessreviewset-list-definitions?view=graph-rest-1.0), [create](https://learn.microsoft.com/en-us/graph/api/accessreviewset-post-definitions?view=graph-rest-1.0), [delete](https://learn.microsoft.com/en-us/graph/api/accessreviewscheduledefinition-delete?view=graph-rest-1.0) and [instances](https://learn.microsoft.com/en-us/graph/api/accessreviewscheduledefinition-list-instances?view=graph-rest-1.0). Decision items use [list decisions](https://learn.microsoft.com/en-us/graph/api/accessreviewinstance-list-decisions?view=graph-rest-1.0), added later and not part of that verification.
 - [Supported schedule settings](https://learn.microsoft.com/en-us/graph/api/resources/accessreviewschedulesettings?view=graph-rest-1.0), [one-time recurrence](https://learn.microsoft.com/en-us/graph/api/resources/patternedrecurrence?view=graph-rest-1.0) and [throttling](https://learn.microsoft.com/en-us/graph/throttling).
 
 ## Migration from the original menu

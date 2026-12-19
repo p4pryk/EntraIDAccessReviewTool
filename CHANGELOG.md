@@ -12,6 +12,21 @@
 - Add unit tests, a loopback HTTP integration test, subprocess smoke tests and CI security checks.
 - Document minimum application permissions, operating boundaries, migration and live-test limitations.
 
+### Coverage, filters and readable details — 2026-12-19
+
+- Add `coverage`: match each role to the review definitions that target it, with `--gaps` and a `--fail-on-gaps` exit status.
+- Add `roles --search`, `reviews --status` and `reviews --role`; show role type and review schedule in tables.
+- Make `details` print a readable summary and an instance table; `--json` keeps the full record.
+- Warn in the creation preview when a review already targets the same role.
+- Add terminal colors for interactive use, honoring `NO_COLOR`, `FORCE_COLOR` and a `--color` option; piped and JSON output are unchanged plain text.
+- Add `overview`: a one-screen tenant summary with coverage and status bars and the roles still lacking a review.
+- Add `decisions`: reviewer decisions for a review instance, with progress and an outcome tally.
+- Add `report`: a self-contained, script-free HTML coverage report with light and dark styles.
+- Add `--csv` to list commands, with spreadsheet-formula neutralization; add `roles --type`.
+- Add `--assignments` to `coverage` and `overview` to rank gaps by direct assignment count.
+- Add `create --name`, `--duration` and `--end`, validated locally and shown in the plan.
+- Extend the fictional fixture with more roles, assignments, a second review, instances and decisions; add coverage and report visuals and colored README screenshots.
+
 ### Live read validation
 
 - Remove `appScopeId` from the directory role-assignment projection after the live directory endpoint rejected it with HTTP 400. Preserve `directoryScopeId` and keep application-specific scopes out of the directory inventory query.

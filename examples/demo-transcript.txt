@@ -2,12 +2,14 @@
 $ python app.py --demo roles
 ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
 
-ROLE                      ROLE ID
-------------------------  ------------------------------------
-Demo Security Reader      11111111-1111-4111-8111-111111111111
-Demo Privileged Operator  22222222-2222-4222-8222-222222222222
+ROLE                         TYPE      ROLE ID
+---------------------------  --------  ------------------------------------
+Demo Security Reader         Built-in  11111111-1111-4111-8111-111111111111
+Demo Privileged Operator     Built-in  22222222-2222-4222-8222-222222222222
+Demo Helpdesk Administrator  Built-in  88888888-8888-4888-8888-888888888888
+Demo Billing Auditor         Custom    99999999-9999-4999-8999-999999999999
 
-2 result(s). Use --json for complete records.
+4 role(s). Use --json for complete records.
 
 $ python app.py --demo assignments --role 11111111-1111-4111-8111-111111111111
 ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
@@ -15,22 +17,24 @@ ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
 Direct active assignments; principal names/types are not resolved.
 
 PRINCIPAL ID                          DIRECTORY SCOPE
-------------------------------------  ---------------
+------------------------------------  --------------------------------------------------------
 77777777-7777-4777-8777-777777777777  /
+55555555-5555-4555-8555-555555555555  /administrativeUnits/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb...
 
-1 result(s). Use --json for complete records.
+2 assignment(s). Use --json for complete records.
 
 $ python app.py --demo create --role 11111111-1111-4111-8111-111111111111 --reviewer 44444444-4444-4444-8444-444444444444
 ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
 
 CHANGE PREVIEW — create one review
   Target       Review: Demo Security Reader
-  Tenant       DEMO \u2014 fictional tenant
+  Tenant       DEMO — fictional tenant
   Scope        /roleManagement/directory/roleDefinitions/11111111-1111-4111-8111-111111111111
   Schedule     One-time / starts 2026-10-17
   Duration     7 days per review
   Reviewers    1 explicit user(s)
   Safeguards   Auto-apply OFF / default decision OFF / email OFF
+  Existing     No review targets this role yet.
   Confirmation POST 860d068b8c27
 
 Full change plan:
@@ -78,12 +82,13 @@ ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
 
 CHANGE PREVIEW — create one review
   Target       Review: Demo Security Reader
-  Tenant       DEMO \u2014 fictional tenant
+  Tenant       DEMO — fictional tenant
   Scope        /roleManagement/directory/roleDefinitions/11111111-1111-4111-8111-111111111111
   Schedule     One-time / starts 2026-10-17
   Duration     7 days per review
   Reviewers    1 explicit user(s)
   Safeguards   Auto-apply OFF / default decision OFF / email OFF
+  Existing     No review targets this role yet.
   Confirmation POST 860d068b8c27
 
 Full change plan:
@@ -165,58 +170,39 @@ DEMO: simulated change; discarded on exit.
 $ python app.py --demo reviews
 ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
 
-REVIEW                        STATUS      REVIEW ID
-----------------------------  ----------  ------------------------------------
-Demo quarterly access review  InProgress  33333333-3333-4333-8333-333333333333
-Review: Demo Security Reader  NotStarted  dddddddd-dddd-4ddd-8ddd-000000000001
+REVIEW                                STATUS      SCHEDULE   REVIEW ID
+------------------------------------  ----------  ---------  ------------------------------------
+Demo quarterly access review          InProgress  Quarterly  33333333-3333-4333-8333-333333333333
+Demo billing auditor one-time review  Completed   One-time   33333333-3333-4333-8333-333333333334
+Review: Demo Security Reader          NotStarted  One-time   dddddddd-dddd-4ddd-8ddd-000000000001
 
-2 result(s). Use --json for complete records.
+3 review(s). Use --json for complete records.
 
 $ python app.py --demo details dddddddd-dddd-4ddd-8ddd-000000000001
 ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
 
-{
-  "displayName": "Review: Demo Security Reader",
-  "descriptionForAdmins": "Review all user assignments to Demo Security Reader.",
-  "descriptionForReviewers": "Validate continued need for Demo Security Reader access.",
-  "scope": {
-    "@odata.type": "#microsoft.graph.accessReviewQueryScope",
-    "query": "/roleManagement/directory/roleDefinitions/11111111-1111-4111-8111-111111111111",
-    "queryType": "MicrosoftGraph"
-  },
-  "reviewers": [
-    {
-      "query": "/users/44444444-4444-4444-8444-444444444444",
-      "queryType": "MicrosoftGraph"
-    }
-  ],
-  "settings": {
-    "mailNotificationsEnabled": false,
-    "reminderNotificationsEnabled": false,
-    "justificationRequiredOnApproval": true,
-    "defaultDecisionEnabled": false,
-    "instanceDurationInDays": 7,
-    "autoApplyDecisionsEnabled": false,
-    "recommendationsEnabled": true,
-    "recurrence": {
-      "range": {
-        "type": "endDate",
-        "startDate": "2026-10-17",
-        "endDate": "2026-10-24"
-      }
-    }
-  },
-  "id": "dddddddd-dddd-4ddd-8ddd-000000000001",
-  "status": "NotStarted",
-  "instances": []
-}
+Review: Demo Security Reader
+  Review ID    dddddddd-dddd-4ddd-8ddd-000000000001
+  Status       NotStarted
+  Role         11111111-1111-4111-8111-111111111111
+  Scope        /roleManagement/directory/roleDefinitions/11111111-1111-4111-8111-111111111111
+  Schedule     One-time / starts 2026-10-17
+  Duration     7 days per review
+  Reviewers    1 explicit reviewer(s)
+               /users/44444444-4444-4444-8444-444444444444
+  Safeguards   Auto-apply OFF / default decision OFF / email OFF
+
+Instances
+No instances yet.
+
+Decisions: decisions dddddddd-dddd-4ddd-8ddd-000000000001
 
 $ python app.py --demo delete dddddddd-dddd-4ddd-8ddd-000000000001
 ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
 
 CHANGE PREVIEW — delete entire review series
   Target       Review: Demo Security Reader
-  Tenant       DEMO \u2014 fictional tenant
+  Tenant       DEMO — fictional tenant
   Effect       Delete the entire review series and its definition.
   Confirmation DELETE f18359d7cd40
 
@@ -267,7 +253,7 @@ ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
 
 CHANGE PREVIEW — delete entire review series
   Target       Review: Demo Security Reader
-  Tenant       DEMO \u2014 fictional tenant
+  Tenant       DEMO — fictional tenant
   Effect       Delete the entire review series and its definition.
   Confirmation DELETE f18359d7cd40
 
@@ -318,10 +304,11 @@ DEMO: simulated change; discarded on exit.
 $ python app.py --demo reviews
 ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
 
-REVIEW                        STATUS      REVIEW ID
-----------------------------  ----------  ------------------------------------
-Demo quarterly access review  InProgress  33333333-3333-4333-8333-333333333333
+REVIEW                                STATUS      SCHEDULE   REVIEW ID
+------------------------------------  ----------  ---------  ------------------------------------
+Demo quarterly access review          InProgress  Quarterly  33333333-3333-4333-8333-333333333333
+Demo billing auditor one-time review  Completed   One-time   33333333-3333-4333-8333-333333333334
 
-1 result(s). Use --json for complete records.
+2 review(s). Use --json for complete records.
 
-Demo complete: one fictional review remains. No network or tenant changes.
+Demo complete: two fictional reviews remain. No network or tenant changes.
