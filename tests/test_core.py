@@ -234,14 +234,14 @@ def test_create_delete_and_stale_plan():
         apply_plan(client, plan, "yes")
     result = apply_plan(client, plan, confirmation(plan))
     assert plan == original
-    assert len(client.reviews()) == 2
+    assert len(client.reviews()) == 3
     delete = delete_plan(client, "demo", result["id"])
     client.data["reviews"][-1]["displayName"] = "Changed"
     with pytest.raises(ReviewError, match="changed"):
         apply_plan(client, delete, confirmation(delete))
     delete = delete_plan(client, "demo", result["id"])
     apply_plan(client, delete, confirmation(delete))
-    assert len(client.reviews()) == 1
+    assert len(client.reviews()) == 2
 
 
 def test_plan_confirmation_binds_tenant_and_payload():
@@ -356,3 +356,41 @@ def test_schedule_labels_and_role_matching_tolerate_remote_shapes():
     assert [r["id"] for r in reviews_for_role(reviews, ROLE)] == [1]
     rows = coverage([{"id": ROLE}, {"id": "not-a-uuid"}, {}], reviews)
     assert [row["covered"] for row in rows] == [True, False, False]
+
+
+def test_report_helpers_tolerate_partial_data():
+    from report import csv_text, html_report, latest_instance, snapshot, tally
+
+    assert tally([{"decision": "Approve"}, {}, {"decision": "Custom"}]) == {
+        "Approve": 1,
+        "Deny": 0,
+        "DontKnow": 0,
+        "NotReviewed": 1,
+        "Custom": 1,
+    }
+    assert latest_instance([]) is None
+    assert latest_instance([{"id": 1}, {"id": 2}]) == {"id": 2}
+    assert csv_text([{"a": None, "b": "-1"}], [("A", "a"), ("B", "b")]) == "A,B\n,'-1\n"
+
+    class Partial(DemoClient):
+        def assignments(self, role_id):
+            raise ReviewError("denied")
+
+        def details(self, review_id):
+            raise ReviewError("denied")
+
+    data = snapshot(Partial(), assignments=True, deep=True)
+    assert all(row["assignments"] is None for row in data["coverage"])
+    assert all(review["latestInstance"] is None for review in data["reviews"])
+    data["reviews"][0]["settings"]["autoApplyDecisionsEnabled"] = True
+    data["reviews"][1].update(scope=None, settings=None, reviewers=None)
+    data["roles"].append({"id": "not-a-uuid", "displayName": "Demo odd"})
+    page = html_report(data, tenant="t", generated="now")
+    assert "Enabled" in page and "other scope" in page and "Fictional" not in page
+
+    class NoItems(DemoClient):
+        def decisions(self, review_id, instance_id):
+            return []
+
+    page = html_report(snapshot(NoItems(), deep=True), tenant="t", generated="now")
+    assert "No decision items" in page

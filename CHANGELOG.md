@@ -19,7 +19,13 @@
 - Make `details` print a readable summary and an instance table; `--json` keeps the full record.
 - Warn in the creation preview when a review already targets the same role.
 - Add terminal colors for interactive use, honoring `NO_COLOR` and `FORCE_COLOR`; piped and JSON output are unchanged plain text.
-- Extend the fictional fixture with more roles, assignments and review instances; add a coverage visual and colored README screenshots.
+- Add `overview`: a one-screen tenant summary with coverage and status bars and the roles still lacking a review.
+- Add `decisions`: reviewer decisions for a review instance, with progress and an outcome tally.
+- Add `report`: a self-contained, script-free HTML coverage report with light and dark styles.
+- Add `--csv` to list commands, with spreadsheet-formula neutralization; add `roles --type`.
+- Add `--assignments` to `coverage` and `overview` to rank gaps by direct assignment count.
+- Add `create --name`, `--duration` and `--end`, validated locally and shown in the plan.
+- Extend the fictional fixture with more roles, assignments, a second review, instances and decisions; add coverage and report visuals and colored README screenshots.
 
 ### Live read validation
 

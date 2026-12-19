@@ -170,12 +170,13 @@ DEMO: simulated change; discarded on exit.
 $ python app.py --demo reviews
 ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
 
-REVIEW                        STATUS      SCHEDULE   REVIEW ID
-----------------------------  ----------  ---------  ------------------------------------
-Demo quarterly access review  InProgress  Quarterly  33333333-3333-4333-8333-333333333333
-Review: Demo Security Reader  NotStarted  One-time   dddddddd-dddd-4ddd-8ddd-000000000001
+REVIEW                                STATUS      SCHEDULE   REVIEW ID
+------------------------------------  ----------  ---------  ------------------------------------
+Demo quarterly access review          InProgress  Quarterly  33333333-3333-4333-8333-333333333333
+Demo billing auditor one-time review  Completed   One-time   33333333-3333-4333-8333-333333333334
+Review: Demo Security Reader          NotStarted  One-time   dddddddd-dddd-4ddd-8ddd-000000000001
 
-2 review(s). Use --json for complete records.
+3 review(s). Use --json for complete records.
 
 $ python app.py --demo details dddddddd-dddd-4ddd-8ddd-000000000001
 ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
@@ -193,6 +194,8 @@ Review: Demo Security Reader
 
 Instances
 No instances yet.
+
+Decisions: decisions dddddddd-dddd-4ddd-8ddd-000000000001
 
 $ python app.py --demo delete dddddddd-dddd-4ddd-8ddd-000000000001
 ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
@@ -301,10 +304,11 @@ DEMO: simulated change; discarded on exit.
 $ python app.py --demo reviews
 ENTRA ID ACCESS REVIEW | DEMO / NO NETWORK
 
-REVIEW                        STATUS      SCHEDULE   REVIEW ID
-----------------------------  ----------  ---------  ------------------------------------
-Demo quarterly access review  InProgress  Quarterly  33333333-3333-4333-8333-333333333333
+REVIEW                                STATUS      SCHEDULE   REVIEW ID
+------------------------------------  ----------  ---------  ------------------------------------
+Demo quarterly access review          InProgress  Quarterly  33333333-3333-4333-8333-333333333333
+Demo billing auditor one-time review  Completed   One-time   33333333-3333-4333-8333-333333333334
 
-1 review(s). Use --json for complete records.
+2 review(s). Use --json for complete records.
 
-Demo complete: one fictional review remains. No network or tenant changes.
+Demo complete: two fictional reviews remain. No network or tenant changes.

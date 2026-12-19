@@ -54,6 +54,39 @@
           }
         }
       }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333334",
+      "displayName": "Demo billing auditor one-time review",
+      "status": "Completed",
+      "scope": {
+        "@odata.type": "#microsoft.graph.accessReviewQueryScope",
+        "query": "/roleManagement/directory/roleDefinitions/99999999-9999-4999-8999-999999999999",
+        "queryType": "MicrosoftGraph"
+      },
+      "reviewers": [
+        {
+          "query": "/users/44444444-4444-4444-8444-444444444444",
+          "queryType": "MicrosoftGraph"
+        },
+        {
+          "query": "/users/55555555-5555-4555-8555-555555555555",
+          "queryType": "MicrosoftGraph"
+        }
+      ],
+      "settings": {
+        "defaultDecisionEnabled": false,
+        "autoApplyDecisionsEnabled": false,
+        "mailNotificationsEnabled": false,
+        "instanceDurationInDays": 14,
+        "recurrence": {
+          "range": {
+            "type": "endDate",
+            "startDate": "2026-09-01",
+            "endDate": "2026-09-15"
+          }
+        }
+      }
     }
   ],
   "instances": {
@@ -69,6 +102,14 @@
         "status": "InProgress",
         "startDateTime": "2026-10-01T00:00:00Z",
         "endDateTime": "2026-10-08T00:00:00Z"
+      }
+    ],
+    "33333333-3333-4333-8333-333333333334": [
+      {
+        "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000003",
+        "status": "Completed",
+        "startDateTime": "2026-09-01T00:00:00Z",
+        "endDateTime": "2026-09-15T00:00:00Z"
       }
     ]
   },
@@ -90,6 +131,176 @@
       "principalId": "44444444-4444-4444-8444-444444444444",
       "roleDefinitionId": "22222222-2222-4222-8222-222222222222",
       "directoryScopeId": "/"
+    },
+    {
+      "id": "66666666-6666-4666-8666-666666666669",
+      "principalId": "77777777-7777-4777-8777-777777777777",
+      "roleDefinitionId": "22222222-2222-4222-8222-222222222222",
+      "directoryScopeId": "/"
+    },
+    {
+      "id": "66666666-6666-4666-8666-66666666666a",
+      "principalId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "roleDefinitionId": "22222222-2222-4222-8222-222222222222",
+      "directoryScopeId": "/"
+    },
+    {
+      "id": "66666666-6666-4666-8666-66666666666b",
+      "principalId": "55555555-5555-4555-8555-555555555555",
+      "roleDefinitionId": "88888888-8888-4888-8888-888888888888",
+      "directoryScopeId": "/"
+    },
+    {
+      "id": "66666666-6666-4666-8666-66666666666c",
+      "principalId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "roleDefinitionId": "88888888-8888-4888-8888-888888888888",
+      "directoryScopeId": "/"
+    },
+    {
+      "id": "66666666-6666-4666-8666-66666666666d",
+      "principalId": "44444444-4444-4444-8444-444444444444",
+      "roleDefinitionId": "88888888-8888-4888-8888-888888888888",
+      "directoryScopeId": "/"
+    },
+    {
+      "id": "66666666-6666-4666-8666-66666666666e",
+      "principalId": "77777777-7777-4777-8777-777777777777",
+      "roleDefinitionId": "88888888-8888-4888-8888-888888888888",
+      "directoryScopeId": "/"
+    },
+    {
+      "id": "66666666-6666-4666-8666-66666666666f",
+      "principalId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "roleDefinitionId": "99999999-9999-4999-8999-999999999999",
+      "directoryScopeId": "/"
     }
-  ]
+  ],
+  "decisions": {
+    "aaaaaaaa-aaaa-4aaa-8aaa-000000000001": [
+      {
+        "id": "cccccccc-cccc-4ccc-8ccc-000000000001",
+        "decision": "Approve",
+        "recommendation": "Approve",
+        "justification": "Runs the weekly platform change window.",
+        "principal": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "displayName": "Demo Operator Ada"
+        },
+        "reviewedBy": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "displayName": "Demo Reviewer Grace"
+        },
+        "applyResult": "New"
+      },
+      {
+        "id": "cccccccc-cccc-4ccc-8ccc-000000000002",
+        "decision": "Deny",
+        "recommendation": "Deny",
+        "justification": "Moved to another team in June.",
+        "principal": {
+          "id": "55555555-5555-4555-8555-555555555555",
+          "displayName": "Demo Operator Linus"
+        },
+        "reviewedBy": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "displayName": "Demo Reviewer Grace"
+        },
+        "applyResult": "New"
+      },
+      {
+        "id": "cccccccc-cccc-4ccc-8ccc-000000000003",
+        "decision": "Approve",
+        "recommendation": "Approve",
+        "justification": "On-call rotation member.",
+        "principal": {
+          "id": "77777777-7777-4777-8777-777777777777",
+          "displayName": "Demo Operator Edsger"
+        },
+        "reviewedBy": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "displayName": "Demo Reviewer Grace"
+        },
+        "applyResult": "New"
+      }
+    ],
+    "aaaaaaaa-aaaa-4aaa-8aaa-000000000002": [
+      {
+        "id": "cccccccc-cccc-4ccc-8ccc-000000000004",
+        "decision": "Approve",
+        "recommendation": "Approve",
+        "justification": "Still runs the change window.",
+        "principal": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "displayName": "Demo Operator Ada"
+        },
+        "reviewedBy": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "displayName": "Demo Reviewer Grace"
+        },
+        "applyResult": "New"
+      },
+      {
+        "id": "cccccccc-cccc-4ccc-8ccc-000000000005",
+        "decision": "NotReviewed",
+        "recommendation": "Deny",
+        "justification": "",
+        "principal": {
+          "id": "77777777-7777-4777-8777-777777777777",
+          "displayName": "Demo Operator Edsger"
+        },
+        "reviewedBy": {
+          "id": "00000000-0000-0000-0000-000000000000",
+          "displayName": ""
+        },
+        "applyResult": "New"
+      },
+      {
+        "id": "cccccccc-cccc-4ccc-8ccc-000000000006",
+        "decision": "NotReviewed",
+        "recommendation": "Approve",
+        "justification": "",
+        "principal": {
+          "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          "displayName": "Demo Operator Barbara"
+        },
+        "reviewedBy": {
+          "id": "00000000-0000-0000-0000-000000000000",
+          "displayName": ""
+        },
+        "applyResult": "New"
+      }
+    ],
+    "aaaaaaaa-aaaa-4aaa-8aaa-000000000003": [
+      {
+        "id": "cccccccc-cccc-4ccc-8ccc-000000000007",
+        "decision": "Approve",
+        "recommendation": "Approve",
+        "justification": "Prepares the monthly cost report.",
+        "principal": {
+          "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          "displayName": "Demo Operator Barbara"
+        },
+        "reviewedBy": {
+          "id": "55555555-5555-4555-8555-555555555555",
+          "displayName": "Demo Reviewer Alan"
+        },
+        "applyResult": "New"
+      },
+      {
+        "id": "cccccccc-cccc-4ccc-8ccc-000000000008",
+        "decision": "Deny",
+        "recommendation": "Approve",
+        "justification": "No billing duties since the reorganisation.",
+        "principal": {
+          "id": "77777777-7777-4777-8777-777777777777",
+          "displayName": "Demo Operator Edsger"
+        },
+        "reviewedBy": {
+          "id": "55555555-5555-4555-8555-555555555555",
+          "displayName": "Demo Reviewer Alan"
+        },
+        "applyResult": "New"
+      }
+    ]
+  }
 }

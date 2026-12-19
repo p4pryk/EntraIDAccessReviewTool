@@ -187,8 +187,16 @@ class GraphClient:
         result["instances"] = self.collection(path + "/instances")
         return result
 
+    def decisions(self, review_id, instance_id):
+        return self.collection(f"{DEFINITIONS}/{guid(review_id)}/instances/{guid(instance_id)}/decisions")
 
-def build_payload(role, reviewer_ids, frequency, start, assignment="all"):
+
+LONGEST_REVIEW = {"once": 180, "weekly": 6, "monthly": 27, "quarterly": 89, "halfyearly": 180}
+
+
+def build_payload(
+    role, reviewer_ids, frequency, start, assignment="all", *, duration=None, end=None, title=None
+):
     role_id = guid(role["id"])
     name = role.get("displayName")
     if not isinstance(name, str) or not 1 <= len(name) <= 120:
@@ -196,6 +204,12 @@ def build_payload(role, reviewer_ids, frequency, start, assignment="all"):
     if not reviewer_ids or len(reviewer_ids) > 10:
         raise ReviewError("Specify 1–10 explicit reviewer user UUIDs.")
     reviewers = list(dict.fromkeys(guid(r) for r in reviewer_ids))
+    custom = title
+    if custom is not None and (not isinstance(custom, str) or not 1 <= len(custom.strip()) <= 120):
+        raise ReviewError("Review name must contain 1–120 characters.")
+    if custom is not None and any(ord(c) < 32 or ord(c) == 127 for c in custom):
+        raise ReviewError("Review name must not contain control characters.")
+    custom = custom.strip() if custom is not None else None
     try:
         start_date = date.fromisoformat(start)
         if start_date.isoformat() != start:
@@ -218,8 +232,27 @@ def build_payload(role, reviewer_ids, frequency, start, assignment="all"):
             f"/roleManagement/directory/{kind}?$expand=principal&$filter=("
             f"{active}isof(principal,'microsoft.graph.user') and roleDefinitionId eq '{role_id}')"
         )
+    if duration is None:
+        duration = 3 if frequency == "weekly" else 7
+    if isinstance(duration, bool) or not isinstance(duration, int) or duration < 1:
+        raise ReviewError("Review duration must be a whole number of days, at least 1.")
+    if duration > LONGEST_REVIEW[frequency]:
+        raise ReviewError(f"A {frequency} review can stay open for at most {LONGEST_REVIEW[frequency]} days.")
+    title = f"Review: {name}" if custom is None else custom
+    series_end = None
+    if end is not None:
+        if frequency == "once":
+            raise ReviewError("A one-time review ends after its duration; --end applies to recurring series.")
+        try:
+            series_end = date.fromisoformat(end)
+            if series_end.isoformat() != end:
+                raise ValueError
+        except (ValueError, TypeError):
+            raise ReviewError("End date must use YYYY-MM-DD.") from None
+        if series_end <= start_date:
+            raise ReviewError("End date must be after the start date.")
     try:
-        end = (start_date + timedelta(days=7)).isoformat()
+        end = (start_date + timedelta(days=duration)).isoformat()
     except OverflowError:
         raise ReviewError("Start date is too far in the future.") from None
     pattern = None
@@ -232,7 +265,7 @@ def build_payload(role, reviewer_ids, frequency, start, assignment="all"):
             "dayOfMonth": start_date.day,
         }
     return {
-        "displayName": f"Review: {name}",
+        "displayName": title,
         "descriptionForAdmins": f"Review {assignment} user assignments to {name}.",
         "descriptionForReviewers": f"Validate continued need for {name} access.",
         "scope": {
@@ -246,15 +279,16 @@ def build_payload(role, reviewer_ids, frequency, start, assignment="all"):
             "reminderNotificationsEnabled": False,
             "justificationRequiredOnApproval": True,
             "defaultDecisionEnabled": False,
-            "instanceDurationInDays": 7 if frequency != "weekly" else 3,
+            "instanceDurationInDays": duration,
             "autoApplyDecisionsEnabled": False,
             "recommendationsEnabled": True,
             "recurrence": {
                 **({"pattern": pattern} if pattern else {}),
                 "range": {
-                    "type": "endDate" if frequency == "once" else "noEnd",
+                    "type": "endDate" if frequency == "once" or series_end else "noEnd",
                     "startDate": start,
                     **({"endDate": end} if frequency == "once" else {}),
+                    **({"endDate": series_end.isoformat()} if series_end else {}),
                 },
             },
         },
@@ -303,12 +337,12 @@ def coverage(roles, reviews):
     return rows
 
 
-def create_plan(client, tenant, role_id, reviewers, frequency, start, assignment):
+def create_plan(client, tenant, role_id, reviewers, frequency, start, assignment, **options):
     role_id = guid(role_id)
     role = client.request("GET", f"{ROLES}/{role_id}")
     if guid(role.get("id")) != role_id:
         raise ReviewError("Graph returned a different role.")
-    payload = build_payload(role, reviewers, frequency, start, assignment)
+    payload = build_payload(role, reviewers, frequency, start, assignment, **options)
     return {"tenant": tenant, "method": "POST", "path": DEFINITIONS, "payload": payload}
 
 
@@ -374,6 +408,9 @@ class DemoClient(GraphClient):
                 self.data["reviews"].append(row)
                 return copy.deepcopy(row)
             return {"value": copy.deepcopy(self.data["reviews"])}
+        elif path.endswith("/decisions") and method == "GET":
+            instance_id = path.rsplit("/", 2)[-2]
+            return {"value": copy.deepcopy(self.data.get("decisions", {}).get(instance_id, []))}
         elif path.endswith("/instances"):
             review_id = path.rsplit("/", 2)[-2]
             return {"value": copy.deepcopy(self.data.get("instances", {}).get(review_id, []))}

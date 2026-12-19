@@ -42,7 +42,7 @@ source .venv/bin/activate
 
 ```bash
 python -m pip install -r requirements.txt
-python app.py --demo coverage
+python app.py --demo overview --assignments
 python examples/demo.py
 ```
 
@@ -52,7 +52,7 @@ The walkthrough runs the actual CLI through a complete fictional lifecycle: insp
 
 ### Inspect roles and assignments
 
-Readable tables keep names, IDs and review status together. Filter with `roles --search`, `reviews --status` and `reviews --role`. Add `--json` to a read command for complete records suitable for scripts. Colors appear only in an interactive terminal; `NO_COLOR` turns them off.
+Readable tables keep names, IDs and review status together. Filter with `roles --search`, `reviews --status` and `reviews --role`. Add `--json` to a read command for complete records suitable for scripts, or `--csv` for a spreadsheet. Colors appear only in an interactive terminal; `NO_COLOR` turns them off.
 
 ![Actual offline CLI output showing role definitions, principal assignment IDs and an existing review with its schedule](docs/assets/inventory.png)
 
@@ -64,14 +64,25 @@ python app.py --demo assignments --role 11111111-1111-4111-8111-111111111111
 
 ### Find the gaps
 
-`coverage` matches every role to the review definitions whose scope names it, so unreviewed roles stand out. `--gaps` lists only those; `--fail-on-gaps` exits with status 2 for scheduled checks. `details` reads one review in full: role, scope, schedule, reviewers, safeguards and each instance.
+`overview` summarises the tenant on one screen. `coverage` matches every role to the review definitions whose scope names it, so unreviewed roles stand out; `--assignments` adds how many direct assignments each role has, `--gaps` lists only unreviewed roles and `--fail-on-gaps` exits with status 2 for scheduled checks. `details` reads one review in full, and `decisions` lists what reviewers decided, by whom and why.
 
-![Offline coverage report with three roles without a review, followed by the details of one quarterly review and its two instances](docs/assets/coverage.png)
+![Offline coverage table with assignment counts and two roles without a review, followed by reviewer decisions for the latest instance of a quarterly review](docs/assets/coverage.png)
 
 ```bash
-python app.py --demo coverage
+python app.py --demo overview --assignments
 python app.py --demo coverage --gaps --fail-on-gaps
 python app.py --demo details 33333333-3333-4333-8333-333333333333
+python app.py --demo decisions 33333333-3333-4333-8333-333333333333
+```
+
+### Share a report
+
+`report` writes one self-contained HTML file for people who do not use the terminal: coverage tiles, roles ranked by exposure, and every review with its latest decisions. It has no scripts and makes no external requests, follows the reader's light or dark setting, and prints cleanly. It never replaces an existing file unless you add `--force`.
+
+![Generated HTML report with four summary tiles, a role table with coverage badges and a review table with decision progress bars](docs/assets/report.png)
+
+```bash
+python app.py --demo report --assignments --deep --out access-review-report.html
 ```
 
 ### Preview the change
@@ -87,6 +98,8 @@ python app.py --demo create \
   --assignment eligible --frequency quarterly --dry-run
 ```
 
+Optional `--name`, `--duration DAYS` and `--end YYYY-MM-DD` set the review name, how long each review stays open and when a recurring series stops. Each appears in the summary and the payload before you confirm.
+
 All images render captured output from the real offline CLI. They contain fictional data. The preview image separates the summary and payload for readability; it does not represent a web UI. [Full walkthrough transcript](examples/demo-transcript.txt) · [Reproduce the images](docs/visuals.md).
 
 ## Built for careful operations
@@ -101,7 +114,7 @@ The tool reviews user assignments to Microsoft Entra directory roles. The [opera
 
 ## Tested across Linux and Windows
 
-**88 automated tests with 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks code quality, runtime dependency advisories and secrets.
+**94 automated tests with 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks code quality, runtime dependency advisories and secrets.
 
 The test suite exercises the review lifecycle against a local HTTP Graph simulator, including pagination, throttling, exact confirmation and failure handling. Live read-only checks additionally verified directory-role definitions and direct assignments. See the [test results](VALIDATION.md) and [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml).
 
@@ -109,7 +122,7 @@ The test suite exercises the review lifecycle against a local HTTP Graph simulat
 python -m pip install -r requirements-dev.txt
 python -m ruff check .
 python -m ruff format --check .
-python -m pytest --cov=app --cov=entra_access_review --cov-fail-under=90
+python -m pytest --cov=app --cov=report --cov=entra_access_review --cov-fail-under=90
 ```
 
 ## Project structure
@@ -117,6 +130,7 @@ python -m pytest --cov=app --cov=entra_access_review --cov-fail-under=90
 ```text
 app.py                  CLI, readable output and change confirmation
 entra_access_review.py  Graph client, payloads, plans and offline fixture client
+report.py               HTML report, CSV export and tenant snapshot
 examples/               Fictional data and complete demo walkthrough
 tests/                  Unit, CLI and loopback HTTP integration tests
 docs/                   Operating guide and reproducible README visuals
