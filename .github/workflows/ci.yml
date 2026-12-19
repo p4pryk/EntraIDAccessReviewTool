@@ -19,7 +19,7 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       - run: python -m ruff check .
       - run: python -m ruff format --check .
-      - run: python -m pytest --cov=app --cov=report --cov=entra_access_review --cov-fail-under=90
+      - run: python -m pytest --cov=app --cov=report --cov=audit --cov=schedule --cov=entra_access_review --cov-fail-under=90
       - run: python app.py --demo overview --assignments
   security:
     runs-on: ubuntu-latest

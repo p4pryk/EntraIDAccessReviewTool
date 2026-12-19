@@ -1,6 +1,7 @@
 """Local terminal UI. Mutations always start with a printable dry-run plan."""
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -20,7 +21,18 @@ from entra_access_review import (
     safe_json,
     schedule_label,
 )
-from report import DECISION_LABELS, DECISIONS, csv_text, html_report, latest_instance, snapshot, tally
+from audit import SEVERITIES, audit, compare, worst
+from schedule import lane, ruler, upcoming
+from report import (
+    DECISION_LABELS,
+    DECISIONS,
+    csv_text,
+    html_report,
+    latest_instance,
+    markdown_report,
+    snapshot,
+    tally,
+)
 
 
 def parser():
@@ -62,13 +74,52 @@ def parser():
     decisions.add_argument("review_id", type=guid)
     decisions.add_argument("--instance", type=guid, help="Instance UUID; defaults to the latest instance")
     decisions.add_argument("--decision", choices=DECISIONS, help="Only items with this decision")
-    for command in (overview, roles, reviews, gaps, assignments, details, decisions):
+    checks = commands.add_parser("audit", help="List findings: gaps, risky settings, overdue decisions")
+    checks.add_argument("--assignments", action="store_true", help="Add checks that need assignment lists")
+    checks.add_argument("--deep", action="store_true", help="Add checks that need instances and decisions")
+    checks.add_argument("--severity", choices=SEVERITIES, help="Only findings at least this severe")
+    checks.add_argument(
+        "--fail-on", choices=SEVERITIES, help="Exit with status 2 on a finding at least this severe"
+    )
+    plan = commands.add_parser("schedule", help="Show when reviews open next, as a timeline")
+    plan.add_argument("--days", type=int, default=180, metavar="N", help="Window length (default 180)")
+    plan.add_argument("--role", type=guid, help="Only reviews whose scope names this role UUID")
+    hints = commands.add_parser("suggest", help="Print dry-run create commands for roles without a review")
+    hints.add_argument("--reviewer", action="append", type=guid, help="User UUID to put in the commands")
+    hints.add_argument(
+        "--frequency", choices=("once", "weekly", "monthly", "quarterly", "halfyearly"), default="quarterly"
+    )
+    hints.add_argument("--assignments", action="store_true", help="Most-assigned roles first")
+    keep = commands.add_parser("snapshot", help="Save roles, reviews and findings to a JSON baseline")
+    keep.add_argument("--out", required=True, metavar="FILE")
+    keep.add_argument("--force", action="store_true", help="Replace FILE if it already exists")
+    delta = commands.add_parser("diff", help="Compare a saved baseline with now, or with another baseline")
+    delta.add_argument("baseline", metavar="BASELINE.json")
+    delta.add_argument("--with", dest="other", metavar="OTHER.json", help="Compare two files; no Graph calls")
+    delta.add_argument("--json", action="store_true", help="Output JSON only for scripts")
+    delta.add_argument(
+        "--fail-on-new", choices=SEVERITIES, help="Exit with status 2 on a new finding at least this severe"
+    )
+    for command in (keep, delta):
+        command.add_argument("--assignments", action="store_true", help="Include assignment checks")
+        command.add_argument("--deep", action="store_true", help="Include instance and decision checks")
+    for command in (overview, roles, reviews, gaps, assignments, details, decisions, checks, plan):
         output = command.add_mutually_exclusive_group()
         output.add_argument("--json", action="store_true", help="Output JSON only for scripts")
-        if command not in (overview, details):
-            output.add_argument("--csv", action="store_true", help="Output CSV only for spreadsheets")
+        if command in (overview, details):
+            continue
+        output.add_argument("--csv", action="store_true", help="Output CSV only for spreadsheets")
+        command.add_argument("--out", metavar="FILE", help="Write --json or --csv output to FILE")
+        command.add_argument("--force", action="store_true", help="Replace FILE if it already exists")
+        command.add_argument("--sort", metavar="COLUMN", help="Sort by a column title, e.g. 'role id'")
+        command.add_argument("--desc", action="store_true", help="Sort descending")
+        command.add_argument("--limit", type=int, metavar="N", help="Show at most N rows")
+        command.add_argument("--wide", action="store_true", help="Never shorten long table cells")
     report = commands.add_parser("report", help="Write a self-contained HTML coverage report")
-    report.add_argument("--out", default="access-review-report.html", metavar="FILE")
+    report.add_argument("--out", metavar="FILE", help="Default: access-review-report.html or .md")
+    report.add_argument("--format", choices=("html", "md"), help="Default: by FILE extension, otherwise html")
+    report.add_argument("--title", help="Report heading (default: 'Role review coverage')")
+    report.add_argument("--open", action="store_true", help="Open the report in the default browser")
     report.add_argument("--force", action="store_true", help="Replace FILE if it already exists")
     report.add_argument("--assignments", action="store_true", help="Count direct assignments per role")
     report.add_argument(
@@ -136,7 +187,12 @@ def text(value):
     return safe_json(str(value))[1:-1]
 
 
-def table(rows, columns, *, color=False, noun="result"):
+def unicode_ok():
+    encoding = (getattr(sys.stdout, "encoding", "") or "").lower().replace("-", "")
+    return encoding.startswith("utf")
+
+
+def table(rows, columns, *, color=False, noun="result", wide=False):
     """Columns are (title, key, width limit[, color]); "status" colors by cell value."""
     if not rows:
         print("No results.")
@@ -144,7 +200,7 @@ def table(rows, columns, *, color=False, noun="result"):
     columns = [(*column, None)[:4] for column in columns]
     cells = [[text(row.get(key, "-")) for _, key, _, _ in columns] for row in rows]
     widths = [
-        min(limit, max(len(title), *(len(row[i]) for row in cells)))
+        min(10**6 if wide else limit, max(len(title), *(len(row[i]) for row in cells)))
         for i, (title, _, limit, _) in enumerate(columns)
     ]
 
@@ -159,7 +215,8 @@ def table(rows, columns, *, color=False, noun="result"):
         return "  ".join(parts).rstrip()
 
     print(line([title for title, _, _, _ in columns], ["bold"] * len(columns)))
-    print(paint("  ".join("-" * width for width in widths), "dim", color))
+    rule = "─" if unicode_ok() else "-"
+    print(paint("  ".join(rule * width for width in widths), "dim", color))
     for row in cells:
         print(line(row, [style for _, _, _, style in columns]))
     print(paint(f"\n{len(rows)} {noun}(s). Use --json for complete records.", "dim", color))
@@ -278,21 +335,284 @@ def plan_summary(plan, color=False, existing=None):
 def meter(done, total, color, tone="green", width=20):
     """A text progress bar; block glyphs only where the stream can encode them."""
     filled = round(width * done / total) if total else 0
-    encoding = (getattr(sys.stdout, "encoding", "") or "").lower().replace("-", "")
-    full, rest = ("█", "░") if encoding.startswith("utf") else ("#", ".")
+    full, rest = ("█", "░") if unicode_ok() else ("#", ".")
     return paint(full * filled, tone, color) + paint(rest * (width - filled), "dim", color)
 
 
 def emit(args, raw, shown, columns, color, noun, note=None):
-    """One place for the three output modes of every list command."""
+    """One place for sorting, limiting and the three output modes of every list command."""
+    pairs = list(zip(raw, shown, strict=True))
+    if getattr(args, "sort", None):
+        wanted = args.sort.casefold().replace("_", " ").strip()
+        key = next((key for title, key, *_ in columns if title.casefold() == wanted), None)
+        if key is None:
+            names = ", ".join(title.lower() for title, *_ in columns)
+            raise ReviewError(f"Unknown sort column. Choose one of: {names}.")
+        values = [row.get(key) for _, row in pairs]
+        numeric = all(isinstance(v, int) and not isinstance(v, bool) for v in values)
+        pairs.sort(
+            key=lambda pair: pair[1].get(key) if numeric else str(pair[1].get(key, "")).casefold(),
+            reverse=args.desc,
+        )
+    limit = getattr(args, "limit", None)
+    if limit is not None:
+        if limit < 1:
+            raise ReviewError("--limit must be at least 1.")
+        pairs = pairs[:limit]
+    raw, shown = [pair[0] for pair in pairs], [pair[1] for pair in pairs]
+    out = getattr(args, "out", None)
+    if args.json or getattr(args, "csv", False):
+        body = (
+            safe_json(raw) + "\n"
+            if args.json
+            else csv_text(shown, [(title, key) for title, key, *_ in columns])
+        )
+        if out:
+            save(out, body, args.force)
+            print(f"Wrote {len(raw)} {noun}(s) to {out}", file=sys.stderr)
+        else:
+            print(body, end="")
+        return
+    if out:
+        raise ReviewError("Use --out together with --json or --csv.")
+    if note:
+        print(note + "\n")
+    table(shown, columns, color=color, noun=noun, wide=getattr(args, "wide", False))
+
+
+def save(path, body, force):
+    """Write an export. Never replace a file silently; never leak OS error text."""
+    target = Path(path)
+    if target.exists() and not force:
+        raise ReviewError("Output file already exists. Choose another --out or add --force.")
+    try:
+        # newline="" keeps CSV row endings identical on every platform.
+        with target.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(body)
+    except OSError:
+        raise ReviewError("Could not write the output file. Check the --out path.") from None
+
+
+SEVERITY_COLORS = {"high": "red", "medium": "yellow", "low": "cyan"}
+
+
+def severity_line(findings, color):
+    counts = {level: sum(item["severity"] == level for item in findings) for level in SEVERITIES}
+    return " / ".join(
+        paint(f"{n} {level}", SEVERITY_COLORS[level] if n else "dim", color) for level, n in counts.items()
+    )
+
+
+def show_audit(args, client, color):
+    data = snapshot(client, assignments=args.assignments, deep=args.deep)
+    findings = audit(data, today(args))
+    failed = bool(args.fail_on) and worst(findings, args.fail_on)
+    if args.severity:
+        findings = [f for f in findings if SEVERITIES.index(f["severity"]) <= SEVERITIES.index(args.severity)]
+    columns = [
+        ("SEVERITY", "severity", 8),
+        ("FINDING", "title", 44),
+        ("SUBJECT", "subject", 38),
+        ("SUBJECT ID", "subjectId", 36),
+        ("DETAIL", "detail", 200),
+        ("ACTION", "action", 200),
+    ]
+    if args.json or args.csv or args.sort or args.limit is not None:
+        emit(
+            args,
+            findings,
+            findings,
+            columns[:4] if not (args.json or args.csv) else columns,
+            color,
+            "finding",
+        )
+        return 2 if failed else 0
+    if args.out:
+        raise ReviewError("Use --out together with --json or --csv.")
+    print(paint("AUDIT", "bold", color) + f"  {len(findings)} finding(s)   " + severity_line(findings, color))
+    if not findings:
+        print(paint("\nNothing to report for the checks that ran.", "green", color))
+    arrow = "→" if unicode_ok() else "->"
+    for item in findings:
+        tag = paint(item["severity"].upper().ljust(7), SEVERITY_COLORS[item["severity"]], color)
+        print(f"\n{tag} " + paint(text(item["title"]), "bold", color))
+        subject = text(item["subject"]) + paint("  " + text(item["subjectId"]), "dim", color)
+        for line in (subject, text(item["detail"]), paint(f"{arrow} " + text(item["action"]), "dim", color)):
+            print("        " + line)
+    skipped = [flag for flag in ("--assignments", "--deep") if not getattr(args, flag[2:])]
+    if skipped:
+        note = f"\nSome checks were skipped. Add {' and '.join(skipped)} to run them (extra requests)."
+        print(paint(note, "dim", color))
+    return 2 if failed else 0
+
+
+def show_schedule(args, client, color):
+    if not 1 <= args.days <= 1095:
+        raise ReviewError("--days must be between 1 and 1095.")
+    reviews = client.reviews()
+    if args.role:
+        reviews = reviews_for_role(reviews, args.role)
+    rows = upcoming(reviews, today(args), args.days)
+    shown = [
+        {
+            "opens": row["opens"],
+            "in": row["inDays"],
+            "closes": row["closes"],
+            "displayName": row["review"].get("displayName", "-"),
+            "schedule": schedule_label(row["review"]),
+            "id": row["review"].get("id", "-"),
+        }
+        for row in rows
+    ]
+    columns = [
+        ("OPENS", "opens", 10),
+        ("IN DAYS", "in", 7),
+        ("CLOSES", "closes", 10),
+        ("REVIEW", "displayName", 38),
+        ("SCHEDULE", "schedule", 18),
+        ("REVIEW ID", "id", 36),
+    ]
+    if args.json or args.csv:
+        emit(args, shown, shown, columns, color, "instance")
+        return
+    print(paint("SCHEDULE", "bold", color) + f"  next {args.days} days from {today(args)}\n")
+    if not rows:
+        print("No review opens in this window. One-time reviews in the past and ended series are not shown.")
+        return
+    width = 60
+    marks = ("█", "·") if unicode_ok() else ("#", ".")
+    names = {}
+    for row in rows:
+        names.setdefault(row["review"].get("id"), []).append(row)
+    label = min(38, max(len(text(group[0]["review"].get("displayName", "-"))) for group in names.values()))
+    print(" " * (label + 2) + paint(ruler(today(args), args.days, width), "dim", color))
+    for group in names.values():
+        name = text(group[0]["review"].get("displayName", "-"))
+        name = (name if len(name) <= label else name[: label - 3] + "...").ljust(label)
+        strip = lane(group, args.days, width, marks)
+        strip = (
+            "".join(paint(c, "cyan" if c == marks[0] else "dim", color) for c in strip) if color else strip
+        )
+        print(f"{name}  {strip}  {len(group)}")
+    print()
+    emit(args, shown, shown, columns, color, "instance")
+
+
+def show_suggestions(args, client, color):
+    rows = [row for row in snapshot(client, assignments=args.assignments)["coverage"] if not row["covered"]]
+    rows.sort(key=lambda row: -(row.get("assignments") or 0))
+    reviewers = args.reviewer or ["USER_UUID"]
+    prefix = "python app.py --demo" if args.demo else "python app.py"
+    print(paint(f"SUGGESTED PREVIEWS  {len(rows)} role(s) without a review", "bold", color))
+    if not rows:
+        print(paint("\nEvery role is named by at least one review definition.", "green", color))
+        return
+    print(paint("Each command is a dry run. Read its plan, then repeat it with --apply.\n", "dim", color))
+    for row in rows:
+        role_id = guid(row["role"].get("id"))
+        count = f"  ({row['assignments']} direct assignment(s))" if row.get("assignments") is not None else ""
+        print(paint("# " + text(row["role"].get("displayName", "-")) + count, "dim", color))
+        flags = " ".join(f"--reviewer {reviewer}" for reviewer in reviewers)
+        print(f"{prefix} create --role {role_id} {flags} --frequency {args.frequency}\n")
+    if not args.reviewer:
+        print(paint("Replace USER_UUID, or pass --reviewer to fill it in.", "yellow", color))
+
+
+def baseline(args, client, tenant):
+    data = snapshot(client, assignments=args.assignments, deep=args.deep)
+    return {
+        "format": "entra-access-review-snapshot/1",
+        "tenant": tenant,
+        "taken": today(args),
+        "data": data,
+        "findings": audit(data, today(args)),
+    }
+
+
+def load_baseline(path):
+    try:
+        if Path(path).stat().st_size > 50_000_000:
+            raise ValueError
+        loaded = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = loaded["data"]
+        valid = (
+            loaded["format"] == "entra-access-review-snapshot/1"
+            and isinstance(loaded["findings"], list)
+            and all(isinstance(data[key], list) for key in ("roles", "reviews", "coverage"))
+            and all(isinstance(r, dict) and isinstance(r.get("role"), dict) for r in data["coverage"])
+            and all(isinstance(item, dict) for item in [*data["reviews"], *loaded["findings"]])
+        )
+        if not valid:
+            raise ValueError
+        return loaded
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ReviewError(
+            "Could not read a snapshot from that file. Create one with: snapshot --out FILE"
+        ) from None
+
+
+def show_diff(args, client, tenant, color):
+    old = load_baseline(args.baseline)
+    new = load_baseline(args.other) if args.other else baseline(args, client, tenant)
+    if str(old.get("tenant")) != str(new.get("tenant")):
+        raise ReviewError("The snapshots belong to different tenants.")
+    change = compare(old["data"], new["data"], old["findings"], new["findings"])
+    failed = bool(args.fail_on_new) and worst(change["findingsNew"], args.fail_on_new)
     if args.json:
-        print(safe_json(raw))
-    elif getattr(args, "csv", False):
-        print(csv_text(shown, [(title, key) for title, key, *_ in columns]), end="")
-    else:
-        if note:
-            print(note + "\n")
-        table(shown, columns, color=color, noun=noun)
+        print(safe_json(change))
+        return 2 if failed else 0
+    print(
+        paint("CHANGES", "bold", color)
+        + f"  {text(old.get('taken', '-'))} to {text(new.get('taken', '-'))}\n"
+    )
+    before, after = change["coveredBefore"], change["coveredAfter"]
+    tone = "green" if after > before else "red" if after < before else ""
+    line = f"{before} of {change['rolesBefore']} to {after} of {change['rolesAfter']} role(s) with a review"
+    field("Coverage", line, color, tone)
+    sections = [
+        ("Coverage gained", "coverageGained", "green", "+"),
+        ("Coverage lost", "coverageLost", "red", "-"),
+        ("Roles added", "rolesAdded", "", "+"),
+        ("Roles removed", "rolesRemoved", "", "-"),
+        ("Reviews added", "reviewsAdded", "green", "+"),
+        ("Reviews removed", "reviewsRemoved", "red", "-"),
+    ]
+    quiet = True
+    for title, key, tone, sign in sections:
+        if change[key]:
+            quiet = False
+            print("\n" + paint(f"{title} ({len(change[key])})", "bold", color))
+            for item in change[key]:
+                print(
+                    paint(f"  {sign} ", tone, color)
+                    + text(item["name"])
+                    + paint("  " + text(item["id"]), "dim", color)
+                )
+    if change["statusChanged"]:
+        quiet = False
+        print("\n" + paint(f"Review status changed ({len(change['statusChanged'])})", "bold", color))
+        for item in change["statusChanged"]:
+            print(f"  ~ {text(item['name'])}: {text(item['before'])} to {text(item['after'])}")
+    for title, key, sign, tone in (
+        ("New findings", "findingsNew", "+", "red"),
+        ("Resolved findings", "findingsResolved", "-", "green"),
+    ):
+        if change[key]:
+            quiet = False
+            print("\n" + paint(f"{title} ({len(change[key])})", "bold", color))
+            for item in change[key]:
+                level = text(item.get("severity", "-")).upper().ljust(7)
+                print(
+                    paint(f"  {sign} {level}", tone, color)
+                    + f"{text(item.get('title', '-'))}: {text(item.get('subject', '-'))}"
+                )
+    if quiet:
+        print(paint("\nNo differences in coverage, review definitions or findings.", "green", color))
+    return 2 if failed else 0
+
+
+def today(args):
+    return "2026-10-17" if args.demo else datetime.now(timezone.utc).date().isoformat()
 
 
 def coverage_rows(rows):
@@ -311,10 +631,10 @@ def coverage_rows(rows):
 
 def next_step(color, demo):
     prefix = "python app.py --demo" if demo else "python app.py"
-    print(paint(f"\nNext: {prefix} create --role ROLE_ID --reviewer USER_UUID  (dry run)", "dim", color))
+    print(paint(f"\nNext: {prefix} suggest --reviewer USER_UUID  (prints dry-run commands)", "dim", color))
 
 
-def show_overview(data, color, demo):
+def show_overview(data, color, demo, findings=()):
     roles, reviews, rows = data["roles"], data["reviews"], data["coverage"]
     covered = sum(row["covered"] for row in rows)
     builtin = sum(role.get("isBuiltIn") is True for role in roles)
@@ -338,6 +658,13 @@ def show_overview(data, color, demo):
         for key, count in statuses.items():
             label = paint(key.ljust(width), STATUS_COLORS.get(key, ""), color)
             print(f"  {label}  {meter(count, len(reviews), color, 'cyan')}  {count}")
+    if findings:
+        print("\n" + paint("NEEDS ATTENTION", "bold", color) + "   " + severity_line(findings, color))
+        for item in findings[:4]:
+            tag = paint(item["severity"].upper().ljust(7), SEVERITY_COLORS[item["severity"]], color)
+            print(f"  {tag} {text(item['title'])}: {text(item['subject'])}")
+        more = f"  ... {len(findings) - 4} more. " if len(findings) > 4 else "  "
+        print(paint(more + "Full list: audit --assignments --deep", "dim", color))
     missing = [row for row in rows if not row["covered"]]
     print("\n" + paint(f"ROLES WITHOUT A REVIEW ({len(missing)})", "bold", color))
     if not missing:
@@ -413,13 +740,20 @@ def show_decisions(args, client, color):
     table(shown, columns, color=color, noun="decision")
 
 
-def write_report(args, client, tenant, color):
-    target = Path(args.out)
+def write_report(args, client, tenant, color, opener=None):
+    kind = args.format or ("md" if str(args.out or "").lower().endswith((".md", ".markdown")) else "html")
+    target = Path(args.out or f"access-review-report.{kind}")
     if target.exists() and not args.force:
         raise ReviewError("Report file already exists. Choose another --out or add --force.")
+    if args.title is not None and not 1 <= len(args.title.strip()) <= 120:
+        raise ReviewError("Report title must contain 1–120 characters.")
     data = snapshot(client, assignments=args.assignments, deep=args.deep)
     generated = "2026-10-17" if args.demo else datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    page = html_report(data, tenant=tenant, generated=generated, demo=args.demo)
+    build = markdown_report if kind == "md" else html_report
+    findings = audit(data, today(args))
+    page = build(
+        data, tenant=tenant, generated=generated, demo=args.demo, findings=findings, title=args.title
+    )
     try:
         target.write_text(page, encoding="utf-8")
     except OSError:
@@ -428,17 +762,20 @@ def write_report(args, client, tenant, color):
     print(paint("Report written: ", "green", color) + str(target))
     field("Roles", f"{covered} of {len(data['coverage'])} have a review", color)
     field("Reviews", str(len(data["reviews"])), color)
-    print(
-        paint("\nSelf-contained HTML: no scripts, no external requests. Contains tenant data.", "dim", color)
-    )
+    field("Findings", severity_line(findings, color), color)
+    note = "Self-contained HTML: no scripts, no external requests." if kind == "html" else "Markdown."
+    print(paint(f"\n{note} Contains tenant data.", "dim", color))
+    if args.open:
+        import webbrowser
+
+        (opener or webbrowser.open)(target.resolve().as_uri())
 
 
 def change(args, client, tenant, color, input_fn):
     existing = []
     if args.command == "create":
-        today = "2026-10-17" if args.demo else datetime.now(timezone.utc).date().isoformat()
-        start = args.start or today
-        if start < today:
+        start = args.start or today(args)
+        if start < today(args):
             raise ReviewError("Start date cannot be in the past.")
         plan = create_plan(
             client,
@@ -482,14 +819,22 @@ def main(argv=None, *, client=None, input_fn=input):
             parser().print_help()
             return 0
         args = parser().parse_args(arguments)
-        tenant = "DEMO — fictional tenant" if args.demo else guid(os.environ.get("AZURE_TENANT_ID"))
-        if client is None:
+        offline = args.command == "diff" and bool(args.other)
+        if args.demo:
+            tenant = "DEMO — fictional tenant"
+        else:
+            tenant = "OFFLINE / two saved snapshots" if offline else guid(os.environ.get("AZURE_TENANT_ID"))
+        if client is None and not offline:
             client = DemoClient() if args.demo else GraphClient(get_token())
         args.json = getattr(args, "json", False)
         quiet = args.json or getattr(args, "csv", False)
         color = use_color(sys.stdout, args.color)
         if not quiet:
-            mode = paint("DEMO / NO NETWORK", "green", color) if args.demo else "LIVE / " + tenant
+            mode = (
+                paint("DEMO / NO NETWORK", "green", color)
+                if args.demo
+                else ("" if offline else "LIVE / ") + tenant
+            )
             print(paint("ENTRA ID ACCESS REVIEW", "bold", color) + " | " + mode)
             print()
         if args.command == "overview":
@@ -497,7 +842,7 @@ def main(argv=None, *, client=None, input_fn=input):
             if args.json:
                 print(safe_json(data))
             else:
-                show_overview(data, color, args.demo)
+                show_overview(data, color, args.demo, audit(data, today(args)))
         elif args.command == "roles":
             rows = client.roles()
             if args.search:
@@ -560,6 +905,20 @@ def main(argv=None, *, client=None, input_fn=input):
             else:
                 review_details(review, color)
                 print(paint(f"\nDecisions: decisions {text(review.get('id', ''))}", "dim", color))
+        elif args.command == "audit":
+            return show_audit(args, client, color)
+        elif args.command == "schedule":
+            show_schedule(args, client, color)
+        elif args.command == "suggest":
+            show_suggestions(args, client, color)
+        elif args.command == "snapshot":
+            saved = baseline(args, client, tenant)
+            save(args.out, safe_json(saved) + "\n", args.force)
+            print(paint("Snapshot written: ", "green", color) + args.out)
+            field("Findings", severity_line(saved["findings"], color), color)
+            print(paint("\nCompare later with: diff " + args.out + "  (contains tenant data)", "dim", color))
+        elif args.command == "diff":
+            return show_diff(args, client, tenant, color)
         elif args.command == "decisions":
             show_decisions(args, client, color)
         elif args.command == "report":

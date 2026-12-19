@@ -12,6 +12,11 @@ python app.py --demo reviews --status InProgress
 python app.py --demo coverage --gaps --assignments
 python app.py --demo decisions 33333333-3333-4333-8333-333333333333
 python app.py --demo report --assignments --deep --out access-review-report.html
+python app.py --demo audit --assignments --deep --fail-on high
+python app.py --demo schedule --days 180
+python app.py --demo suggest --reviewer 44444444-4444-4444-8444-444444444444
+python app.py --demo snapshot --out baseline.json
+python app.py --demo diff baseline.json
 python app.py --demo assignments --role 11111111-1111-4111-8111-111111111111
 python app.py --demo details 33333333-3333-4333-8333-333333333333
 python app.py --demo create \
@@ -28,6 +33,39 @@ Read commands show compact tables by default. Add `--json` after `overview`, `ro
 `decisions REVIEW_ID` lists the decision items of the latest instance: principal, decision, recommendation, reviewer and justification. Use `--instance` for an earlier one and `--decision` to filter. The decision endpoint follows Microsoft's documentation and is exercised against the offline fixture; it has not been checked against a live tenant.
 
 `report` writes a static HTML file (`--out`, default `access-review-report.html`). `--assignments` adds counts and `--deep` adds each review's latest instance and decision progress, at one to two extra requests per review. The file contains no scripts and no external references, and all tenant text is HTML-escaped. An existing file is kept unless `--force` is given. The report holds tenant data: store and share it accordingly.
+
+List commands (`roles`, `reviews`, `coverage`, `assignments`, `decisions`, `audit`, `schedule`) share these options: `--sort COLUMN` by a column title such as `"role id"`, `--desc`, `--limit N`, `--wide` to stop shortening long cells, and `--out FILE` with `--json` or `--csv` to write a file. Exports and reports never replace an existing file without `--force`.
+
+`report` also takes `--format html|md` (default: by file extension), `--title TEXT` and `--open`. The Markdown report escapes markup in tenant text. Both formats include the audit findings for the data that was collected.
+
+### Audit findings
+
+`audit` reads the same snapshot and lists findings, most severe first. Checks that need data it was not asked to collect do not run, and it says so.
+
+| Finding | Severity | Needs |
+| --- | --- | --- |
+| Assigned role has no review | high | `--assignments` |
+| Role has no review (assignments not counted) | medium | |
+| Unassigned role has no review | low | `--assignments` |
+| Coverage is historical: every review naming the role has finished | medium | |
+| Unreviewed access is decided automatically (default decision) | high if it approves, else medium | |
+| Decisions are applied automatically | low | |
+| Principals review their own access (no reviewers set) | medium | |
+| One reviewer only | low | |
+| Reviewer holds the role under review | medium | `--assignments` |
+| Review period ended with open decisions | high | `--deep` |
+| Decisions still pending | medium | `--deep` |
+| Denied access was not removed | high | `--deep` |
+
+`--severity LEVEL` filters the list; `--fail-on LEVEL` exits with status 2 when a finding is at least that severe, before filtering. Findings are heuristics over review configuration, not a risk rating of roles: the tool still has no list of privileged roles. "Reviewer holds the role" compares reviewer user UUIDs with direct active assignments only.
+
+### Schedule, suggestions and baselines
+
+`schedule` computes upcoming instance start dates locally from each definition's recurrence (`--days N`, default 180, at most 1095; `--role` to filter). It covers one-time, weekly and day-of-month patterns; other patterns are omitted. Dates are estimates of when the service opens instances.
+
+`suggest` prints one dry-run `create` command per role without a review (`--reviewer`, `--frequency`, `--assignments` to order by assignment count). It sends no writes and creates nothing; bulk creation remains unsupported by design.
+
+`snapshot --out FILE` saves roles, reviews, coverage and findings as JSON. `diff FILE` compares that baseline with the tenant now; `diff OLD --with NEW` compares two files without authentication or any Graph call. It reports coverage gained and lost, roles and reviews added and removed, status changes, and new and resolved findings. `--fail-on-new LEVEL` exits with status 2. Use the same `--assignments`/`--deep` flags for both sides, otherwise findings appear or disappear because checks did not run. Snapshot files contain tenant data and are read as untrusted input: shape-checked, size-limited and escaped on display.
 
 Coverage means a definition exists: it does not prove that a review is current, complete, or that its decisions were applied. Reviews of groups that hold a role are not matched.
 
@@ -49,7 +87,8 @@ Live mode is opt-in: omit `--demo`. Configure a Microsoft Entra app registration
 | --- | --- |
 | `roles`, `assignments` | `RoleManagement.Read.Directory` |
 | `reviews`, `details`, `decisions`, deletion preview | `AccessReview.Read.All` |
-| `overview`, `report`, `coverage` | `RoleManagement.Read.Directory` + `AccessReview.Read.All` |
+| `overview`, `report`, `coverage`, `audit`, `suggest`, `snapshot`, `diff` | `RoleManagement.Read.Directory` + `AccessReview.Read.All` |
+| `schedule` | `AccessReview.Read.All` |
 | Creation preview (reads role definition) | `RoleManagement.Read.Directory`; the duplicate warning also needs `AccessReview.Read.All` and reports "Not checked" without it |
 | Create | `RoleManagement.Read.Directory` + `AccessReview.ReadWrite.All` |
 | Delete | `AccessReview.ReadWrite.All` |
@@ -97,7 +136,7 @@ This is a trusted-user terminal program with no HTTP listener, session cookies o
 python -m pip install -r requirements-dev.txt
 python -m ruff check .
 python -m ruff format --check .
-python -m pytest --cov=app --cov=report --cov=entra_access_review --cov-fail-under=90
+python -m pytest --cov=app --cov=report --cov=audit --cov=schedule --cov=entra_access_review --cov-fail-under=90
 python -m pip_audit -r requirements.txt --progress-spinner off
 # Install gitleaks separately, then:
 gitleaks git . --redact --no-banner

@@ -234,14 +234,14 @@ def test_create_delete_and_stale_plan():
         apply_plan(client, plan, "yes")
     result = apply_plan(client, plan, confirmation(plan))
     assert plan == original
-    assert len(client.reviews()) == 3
+    assert len(client.reviews()) == 4
     delete = delete_plan(client, "demo", result["id"])
     client.data["reviews"][-1]["displayName"] = "Changed"
     with pytest.raises(ReviewError, match="changed"):
         apply_plan(client, delete, confirmation(delete))
     delete = delete_plan(client, "demo", result["id"])
     apply_plan(client, delete, confirmation(delete))
-    assert len(client.reviews()) == 2
+    assert len(client.reviews()) == 3
 
 
 def test_plan_confirmation_binds_tenant_and_payload():

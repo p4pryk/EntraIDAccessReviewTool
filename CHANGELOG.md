@@ -12,6 +12,17 @@
 - Add unit tests, a loopback HTTP integration test, subprocess smoke tests and CI security checks.
 - Document minimum application permissions, operating boundaries, migration and live-test limitations.
 
+### Audit, schedule, baselines and richer reports — 2026-12-19
+
+- Add `audit`: findings ranked by severity with next steps, `--severity` and a `--fail-on` exit status.
+- Add `schedule`: upcoming review instances computed from recurrence, with a terminal timeline.
+- Add `suggest`: ready dry-run `create` commands for roles without a review; nothing is sent.
+- Add `snapshot` and `diff`: save a JSON baseline and report what changed, including new and resolved findings; `diff --with` compares two files offline.
+- Add `--sort`, `--desc`, `--limit`, `--wide` and `--out` to list commands.
+- Report: findings section, assignment bars, expandable per-review decisions, `--format md`, `--title` and `--open`.
+- `overview` shows a "needs attention" block; tables use line-drawing rules where the terminal supports them.
+- Add a fictional group-scoped review to the fixture and an audit visual.
+
 ### Coverage, filters and readable details — 2026-12-19
 
 - Add `coverage`: match each role to the review definitions that target it, with `--gaps` and a `--fail-on-gaps` exit status.
