@@ -6,7 +6,9 @@ The report is a static file: no scripts, no external requests, every remote valu
 import csv
 import html
 import io
+from datetime import date
 
+from schedule import add_months, upcoming
 from entra_access_review import ReviewError, coverage, guid, schedule_label
 
 DECISIONS = ("Approve", "Deny", "DontKnow", "NotReviewed")
@@ -46,21 +48,26 @@ def snapshot(client, *, assignments=False, deep=False):
             except ReviewError:
                 row["assignments"] = None
     if deep:
-        for review in reviews:
-            try:
-                instance = latest_instance(client.details(review.get("id"))["instances"])
-                review["latestInstance"] = instance
-                if instance:
-                    items = client.decisions(review["id"], instance.get("id"))
-                    review["decisionCounts"] = tally(items)
-                    review["latestDecisions"] = items
-                    review["deniedNotApplied"] = sum(
-                        item.get("decision") == "Deny" and str(item.get("applyResult") or "New") == "New"
-                        for item in items
-                    )
-            except ReviewError:
-                review["latestInstance"] = None
+        deepen(client, reviews)
     return {"roles": roles, "reviews": reviews, "coverage": rows}
+
+
+def deepen(client, reviews):
+    """Attach the latest instance and its decisions to each review; failures leave it empty."""
+    for review in reviews:
+        try:
+            instance = latest_instance(client.details(review.get("id"))["instances"])
+            review["latestInstance"] = instance
+            if instance:
+                items = client.decisions(review["id"], instance.get("id"))
+                review["decisionCounts"] = tally(items)
+                review["latestDecisions"] = items
+                review["deniedNotApplied"] = sum(
+                    item.get("decision") == "Deny" and str(item.get("applyResult") or "New") == "New"
+                    for item in items
+                )
+        except ReviewError:
+            review["latestInstance"] = None
 
 
 def csv_text(rows, columns):
@@ -118,6 +125,18 @@ border-radius:50%;color:#fff;font-size:11px;line-height:1}
 .legend span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;
 margin-right:5px;background:var(--c)}
 .empty{padding:22px 16px;color:var(--muted)}
+.tile.ring{display:flex;align-items:center;gap:16px}.donut{width:60px;height:60px;flex:none}
+.timeline{padding:6px 16px 12px;overflow:hidden}
+.lane{display:grid;grid-template-columns:minmax(200px,300px) 1fr;gap:16px;align-items:center;
+padding:10px 0;border-bottom:1px solid var(--line)}.lane:last-child{border-bottom:0}
+.lane-track{position:relative;height:18px;border-radius:4px;background:var(--track)}
+.lane-track i{position:absolute;top:0;bottom:0;border-radius:4px;background:var(--accent);
+box-shadow:0 0 0 2px var(--card)}
+.axis .lane-track{background:none;height:16px}
+.tick{position:absolute;top:0;font-size:12px;color:var(--muted);border-left:1px solid var(--line);
+padding-left:4px;line-height:16px}
+.chart-card{padding:12px 16px;margin-bottom:10px}.chart{width:100%;max-width:760px;height:auto;display:block}
+.chart text{font-size:11px;fill:var(--muted)}.chart text.val{font-size:12px;font-weight:600;fill:var(--ink)}
 .findings{list-style:none;margin:0;padding:0}
 .finding{display:grid;grid-template-columns:110px 1fr;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line)}
 .finding:last-child{border-bottom:0}
@@ -149,8 +168,133 @@ def badge(label, tone):
     )
 
 
-def tile(label, value, hint, meter=None):
-    bar = ""
+def donut(percent):
+    """A ring that fills clockwise from the top; the number beside it carries the value."""
+    arc = 2 * 3.14159265 * 15
+    return (
+        f'<svg class="donut" viewBox="0 0 40 40" role="img" aria-label="{percent}%">'
+        '<circle cx="20" cy="20" r="15" fill="none" stroke="var(--track)" stroke-width="6"/>'
+        '<circle cx="20" cy="20" r="15" fill="none" stroke="var(--accent)" stroke-width="6" '
+        f'stroke-dasharray="{arc * percent / 100:.2f} {arc:.2f}" transform="rotate(-90 20 20)"/></svg>'
+    )
+
+
+def severity_bar(findings):
+    counts = [(level, sum(item["severity"] == level for item in findings)) for level in SEVERITY_TONES]
+    if not findings:
+        return ""
+    parts = "".join(
+        f'<i style="flex:{count};background:{TONES[SEVERITY_TONES[level]][1]}" title="{level}: {count}"></i>'
+        for level, count in counts
+        if count
+    )
+    legend = "".join(
+        f'<span style="--c:{TONES[SEVERITY_TONES[level]][1]}">{level.capitalize()} {count}</span>'
+        for level, count in counts
+        if count
+    )
+    label = ", ".join(f"{count} {level}" for level, count in counts)
+    return (
+        f'<div class="meter" role="img" aria-label="{label}">{parts}</div><div class="legend">{legend}</div>'
+    )
+
+
+def schedule_block(reviews, today, days):
+    """Upcoming instances as lanes on a shared time axis, plus the dates as a table."""
+    if not today:
+        return ""
+    rows = upcoming(reviews, today, days)
+    heading = f'<h2>Upcoming reviews</h2><p class="note">Instances opening in the next {days} days, computed from each review\'s recurrence.</p>'
+    if not rows:
+        return heading + '<div class="card"><div class="empty">No review opens in this window.</div></div>'
+    first = date.fromisoformat(today)
+    ticks, cursor = [], first.replace(day=1)
+    while True:
+        cursor = add_months(cursor, 1, 1)
+        offset = (cursor - first).days
+        if offset > days:
+            break
+        ticks.append(
+            f'<span class="tick" style="left:{100 * offset / days:.2f}%">{cursor.strftime("%b")}</span>'
+        )
+    groups = {}
+    for row in rows:
+        groups.setdefault(row["review"].get("id"), []).append(row)
+    lanes = []
+    for group in groups.values():
+        review = group[0]["review"]
+        marks = "".join(
+            f'<i style="left:{100 * row["inDays"] / days:.2f}%;'
+            f'width:max(6px,{100 * max(row["duration"], 1) / days:.2f}%)" '
+            f'title="{esc(row["opens"])} to {esc(row["closes"])}"></i>'
+            for row in group
+        )
+        lanes.append(
+            f'<div class="lane"><div class="lane-name"><strong>{esc(review.get("displayName"))}</strong>'
+            f'<div class="sub">{esc(schedule_label(review))} · {len(group)} instance(s) · next '
+            f'{esc(group[0]["opens"])}</div></div><div class="lane-track">{marks}</div></div>'
+        )
+    axis = f'<div class="lane axis"><div class="lane-name sub">From {esc(today)}</div><div class="lane-track">{"".join(ticks)}</div></div>'
+    return heading + f'<div class="card timeline">{axis}{"".join(lanes)}</div>'
+
+
+def trend_block(history):
+    """Coverage over time as one line with every point labelled; the table carries the detail."""
+    if not history:
+        return ""
+    width, height, left, right, top, bottom = 720, 220, 44, 44, 24, 34
+    span_x, span_y = width - left - right, height - top - bottom
+    points = []
+    for index, row in enumerate(history):
+        x = left + (span_x * index / (len(history) - 1) if len(history) > 1 else span_x / 2)
+        points.append((x, top + span_y * (1 - row["percent"] / 100), row))
+    grid = "".join(
+        f'<line x1="{left}" x2="{width - right}" y1="{top + span_y * (1 - level / 100):.1f}" '
+        f'y2="{top + span_y * (1 - level / 100):.1f}" stroke="var(--line)"/>'
+        f'<text x="{left - 8}" y="{top + span_y * (1 - level / 100) + 4:.1f}" text-anchor="end">{level}%</text>'
+        for level in (0, 50, 100)
+    )
+    path = " ".join(f"{'M' if i == 0 else 'L'}{x:.1f},{y:.1f}" for i, (x, y, _) in enumerate(points))
+    marks = "".join(
+        f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="var(--accent)" stroke="var(--card)" stroke-width="2">'
+        f"<title>{esc(row['taken'])}: {row['percent']}% ({row['covered']} of {row['roles']})</title></circle>"
+        f'<text class="val" x="{x:.1f}" y="{y - 12:.1f}" text-anchor="middle">{row["percent"]}%</text>'
+        f'<text x="{x:.1f}" y="{height - 10}" text-anchor="middle">{esc(row["taken"])}</text>'
+        for x, y, row in points
+    )
+    chart = (
+        f'<svg class="chart" viewBox="0 0 {width} {height}" role="img" '
+        f'aria-label="Share of roles with a review across {len(history)} snapshots">{grid}'
+        f'<path d="{path}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>'
+        f"{marks}</svg>"
+    )
+    headers = [("Snapshot", False), ("Roles with a review", True), ("Reviews", True)]
+    headers += [("High", True), ("Medium", True), ("Low", True)]
+    rows = [
+        [
+            esc(row["taken"]),
+            f"{row['covered']} of {row['roles']} ({row['percent']}%)",
+            str(row["reviews"]),
+            str(row["high"]),
+            str(row["medium"]),
+            str(row["low"]),
+        ]
+        for row in history
+    ]
+    return (
+        "<h2>Trend</h2>"
+        '<p class="note">Share of roles with a review in each saved snapshot, and findings by severity.</p>'
+        f'<div class="card chart-card">{chart}</div>' + table(headers, rows, "")
+    )
+
+
+def tile(label, value, hint, meter=None, extra="", ring=None):
+    if ring is not None:
+        return (
+            f'<div class="tile ring">{donut(ring)}<div><div class="label">{esc(label)}</div>'
+            f'<div class="value">{esc(value)}</div><div class="hint">{esc(hint)}</div></div></div>'
+        )
+    bar = extra
     if meter is not None:
         bar = (
             f'<div class="meter" role="img" aria-label="{meter}%">'
@@ -278,7 +422,9 @@ def decisions_block(reviews):
     )
 
 
-def html_report(data, *, tenant, generated, demo=False, findings=None, title=None):
+def html_report(
+    data, *, tenant, generated, demo=False, findings=None, title=None, today=None, days=180, history=None
+):
     roles, reviews, rows = data["roles"], data["reviews"], data["coverage"]
     counted = any("assignments" in row for row in rows)
     deep = any("latestInstance" in review for review in reviews)
@@ -287,7 +433,9 @@ def html_report(data, *, tenant, generated, demo=False, findings=None, title=Non
     percent = round(100 * covered / len(rows)) if rows else 0
     active = sum(str(r.get("status")) == "InProgress" for r in reviews)
     tiles = [
-        tile("Roles with a review", f"{percent}%", f"{covered} of {len(rows)} role definitions", percent),
+        tile(
+            "Roles with a review", f"{percent}%", f"{covered} of {len(rows)} role definitions", ring=percent
+        ),
         tile("Roles without a review", missing, "No definition names these roles"),
         tile("Review definitions", len(reviews), f"{active} in progress"),
     ]
@@ -296,7 +444,7 @@ def html_report(data, *, tenant, generated, demo=False, findings=None, title=Non
         tiles.append(tile("Unreviewed assignments", exposed, "Direct active assignments to uncovered roles"))
     if findings is not None:
         high = sum(item["severity"] == "high" for item in findings)
-        tiles.append(tile("Findings", len(findings), f"{high} high severity"))
+        tiles.append(tile("Findings", len(findings), f"{high} high severity", extra=severity_bar(findings)))
     most = max([row.get("assignments") or 0 for row in rows] or [0])
 
     def order(row):
@@ -377,6 +525,8 @@ def html_report(data, *, tenant, generated, demo=False, findings=None, title=Non
         '<p class="note">Every access review definition in the tenant, including other scopes.</p>'
         + table(review_headers, review_rows, "No review definitions returned.")
         + decisions_block(reviews)
+        + schedule_block(reviews, today, days)
+        + trend_block(history)
         + "<footer><ul>"
         "<li>Coverage means a review definition names the role. It does not prove that the review is "
         "current, complete or that its decisions were applied.</li>"

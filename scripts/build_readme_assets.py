@@ -57,14 +57,51 @@ def page(name, title, body, height):
     (ASSETS / f"{name}.html").write_text(output, encoding="utf-8")
 
 
+def history():
+    """Three fictional baselines, so that trend and the report have something to plot."""
+    sys.path.insert(0, str(ROOT))
+    from audit import audit
+    from entra_access_review import DemoClient, safe_json
+    from report import snapshot
+
+    folder = ROOT / "examples" / "history"
+    folder.mkdir(exist_ok=True)
+    paths = []
+    for taken, roles, reviews in (("2026-04-17", 3, 0), ("2026-07-17", 4, 1), ("2026-10-17", 4, 3)):
+        client = DemoClient()
+        client.data["roles"] = client.data["roles"][:roles]
+        client.data["reviews"] = client.data["reviews"][:reviews]
+        data = snapshot(client, assignments=True, deep=True)
+        saved = {
+            "format": "entra-access-review-snapshot/1",
+            "tenant": "DEMO — fictional tenant",
+            "taken": taken,
+            "data": data,
+            "findings": audit(data, taken),
+        }
+        paths.append(folder / f"{taken}.json")
+        paths[-1].write_text(safe_json(saved) + "\n", encoding="utf-8")
+    return [str(path) for path in paths]
+
+
 def run():
+    saved = history()
     roles = capture("roles")
     gaps = capture("coverage", "--assignments")
     overview = capture("overview", "--assignments")
     decisions = capture("decisions", "33333333-3333-4333-8333-333333333333")
     findings = capture("audit", "--assignments", "--deep")
     timeline = capture("schedule", "--days", "180")
-    capture("report", "--assignments", "--deep", "--force", "--out", str(ASSETS / "report.html"))
+    capture(
+        "report",
+        "--assignments",
+        "--deep",
+        "--force",
+        "--out",
+        str(ASSETS / "report.html"),
+        "--history",
+        *saved,
+    )
     reviews = capture("reviews")
     assignments = capture("assignments", "--role", ROLE)
     plan = capture(
@@ -128,6 +165,11 @@ def run():
             "python app.py --demo audit --assignments --deep", findings, "Findings / most severe first"
         )
         + terminal("python app.py --demo schedule --days 180", timeline, "Upcoming review instances")
+        + terminal(
+            "python app.py --demo trend examples/history/*.json",
+            capture("trend", *saved),
+            "Coverage and findings across saved snapshots",
+        )
         + "</div>"
         + footer
     )

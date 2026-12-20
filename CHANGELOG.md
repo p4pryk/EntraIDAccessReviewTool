@@ -12,6 +12,16 @@
 - Add unit tests, a loopback HTTP integration test, subprocess smoke tests and CI security checks.
 - Document minimum application permissions, operating boundaries, migration and live-test limitations.
 
+### Role dossier, reviewer workload, trend and report charts — 2026-12-20
+
+- Add `role`: one role's assignments, covering reviews, next review date and findings.
+- Add `reviewers`: reviews per reviewer, open decision items and held-role conflicts.
+- Add `trend`: coverage and findings across saved snapshots, read offline.
+- Add `--md` output to list commands; add `audit --checks`, `--only` and `--ignore`; add `--version`.
+- Add `create --notify` (off by default) and show the email setting in the plan.
+- Report: coverage ring, severity bar, upcoming-review timeline (`--days`) and a coverage trend chart (`--history`).
+- Add three fictional baselines in `examples/history/`, regenerated with the README visuals.
+
 ### Audit, schedule, baselines and richer reports — 2026-12-19
 
 - Add `audit`: findings ranked by severity with next steps, `--severity` and a `--fail-on` exit status.

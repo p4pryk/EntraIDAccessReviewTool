@@ -8,9 +8,11 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 from entra_access_review import (
+    ROLES,
     DemoClient,
     GraphClient,
     ReviewError,
+    __version__,
     apply_plan,
     confirmation,
     create_plan,
@@ -21,15 +23,17 @@ from entra_access_review import (
     safe_json,
     schedule_label,
 )
-from audit import SEVERITIES, audit, compare, worst
+from audit import CHECKS, SEVERITIES, audit, compare, reviewer_ids, reviewer_load, select, trend, worst
 from schedule import lane, ruler, upcoming
 from report import (
     DECISION_LABELS,
     DECISIONS,
     csv_text,
+    deepen,
     html_report,
     latest_instance,
     markdown_report,
+    md_table,
     snapshot,
     tally,
 )
@@ -41,6 +45,7 @@ def parser():
         epilog="Start with: python app.py --demo overview",
     )
     root.add_argument("--demo", action="store_true", help="Fictional data; no login or network")
+    root.add_argument("--version", action="version", version=f"entra-access-review {__version__}")
     root.add_argument(
         "--color",
         choices=("auto", "always", "never"),
@@ -78,6 +83,9 @@ def parser():
     checks.add_argument("--assignments", action="store_true", help="Add checks that need assignment lists")
     checks.add_argument("--deep", action="store_true", help="Add checks that need instances and decisions")
     checks.add_argument("--severity", choices=SEVERITIES, help="Only findings at least this severe")
+    checks.add_argument("--only", action="append", metavar="CHECK", help="Only this check; repeatable")
+    checks.add_argument("--ignore", action="append", metavar="CHECK", help="Skip this check; repeatable")
+    checks.add_argument("--checks", action="store_true", help="List every check and exit; no requests")
     checks.add_argument(
         "--fail-on", choices=SEVERITIES, help="Exit with status 2 on a finding at least this severe"
     )
@@ -103,13 +111,37 @@ def parser():
     for command in (keep, delta):
         command.add_argument("--assignments", action="store_true", help="Include assignment checks")
         command.add_argument("--deep", action="store_true", help="Include instance and decision checks")
-    for command in (overview, roles, reviews, gaps, assignments, details, decisions, checks, plan):
+    dossier = commands.add_parser("role", help="Everything about one role: assignments, reviews, findings")
+    dossier.add_argument("role_id", type=guid)
+    dossier.add_argument("--deep", action="store_true", help="Add instance and decision checks")
+    dossier.add_argument("--json", action="store_true", help="Output JSON only for scripts")
+    people = commands.add_parser("reviewers", help="Reviewer workload: reviews, open items, conflicts")
+    people.add_argument(
+        "--assignments", action="store_true", help="Detect reviewers who hold a reviewed role"
+    )
+    people.add_argument("--deep", action="store_true", help="Count open decision items and resolve names")
+    history = commands.add_parser("trend", help="Coverage and findings over time from saved snapshots")
+    history.add_argument("snapshots", nargs="+", metavar="SNAPSHOT.json")
+    for command in (
+        overview,
+        roles,
+        reviews,
+        gaps,
+        assignments,
+        details,
+        decisions,
+        checks,
+        plan,
+        people,
+        history,
+    ):
         output = command.add_mutually_exclusive_group()
         output.add_argument("--json", action="store_true", help="Output JSON only for scripts")
         if command in (overview, details):
             continue
         output.add_argument("--csv", action="store_true", help="Output CSV only for spreadsheets")
-        command.add_argument("--out", metavar="FILE", help="Write --json or --csv output to FILE")
+        output.add_argument("--md", action="store_true", help="Output a Markdown table only")
+        command.add_argument("--out", metavar="FILE", help="Write --json, --csv or --md output to FILE")
         command.add_argument("--force", action="store_true", help="Replace FILE if it already exists")
         command.add_argument("--sort", metavar="COLUMN", help="Sort by a column title, e.g. 'role id'")
         command.add_argument("--desc", action="store_true", help="Sort descending")
@@ -120,6 +152,12 @@ def parser():
     report.add_argument("--format", choices=("html", "md"), help="Default: by FILE extension, otherwise html")
     report.add_argument("--title", help="Report heading (default: 'Role review coverage')")
     report.add_argument("--open", action="store_true", help="Open the report in the default browser")
+    report.add_argument(
+        "--history", nargs="+", metavar="SNAPSHOT.json", help="Add a coverage trend from saved snapshots"
+    )
+    report.add_argument(
+        "--days", type=int, default=180, metavar="N", help="Upcoming-review window (default 180)"
+    )
     report.add_argument("--force", action="store_true", help="Replace FILE if it already exists")
     report.add_argument("--assignments", action="store_true", help="Count direct assignments per role")
     report.add_argument(
@@ -142,6 +180,9 @@ def parser():
     create.add_argument("--end", help="YYYY-MM-DD; end a recurring series (default: no end)")
     create.add_argument("--duration", type=int, metavar="DAYS", help="Days each review stays open")
     create.add_argument("--name", help="Review name (default: 'Review: <role name>')")
+    create.add_argument(
+        "--notify", action="store_true", help="Email reviewers at start and send reminders (default: off)"
+    )
     delete = commands.add_parser("delete", help="Preview deletion of ONE entire review series")
     delete.add_argument("review_id", type=guid)
     for command in (create, delete):
@@ -315,7 +356,8 @@ def plan_summary(plan, color=False, existing=None):
         field("Schedule", f"{schedule_label(payload)} / starts {span['startDate']}{ends}", color)
         field("Duration", f"{settings['instanceDurationInDays']} days per review", color)
         field("Reviewers", f"{len(payload['reviewers'])} explicit user(s)", color)
-        field("Safeguards", "Auto-apply OFF / default decision OFF / email OFF", color, "green")
+        email = "ON" if settings["mailNotificationsEnabled"] else "OFF"
+        field("Safeguards", f"Auto-apply OFF / default decision OFF / email {email}", color, "green")
         if existing is None:
             field("Existing", "Not checked: review list unavailable. Check for duplicates.", color, "yellow")
         elif existing:
@@ -361,12 +403,16 @@ def emit(args, raw, shown, columns, color, noun, note=None):
         pairs = pairs[:limit]
     raw, shown = [pair[0] for pair in pairs], [pair[1] for pair in pairs]
     out = getattr(args, "out", None)
-    if args.json or getattr(args, "csv", False):
-        body = (
-            safe_json(raw) + "\n"
-            if args.json
-            else csv_text(shown, [(title, key) for title, key, *_ in columns])
-        )
+    if machine(args):
+        if args.json:
+            body = safe_json(raw) + "\n"
+        elif args.csv:
+            body = csv_text(shown, [(title, key) for title, key, *_ in columns])
+        else:
+            headers = [title.capitalize() for title, *_ in columns]
+            body = md_table(
+                headers, [[row.get(key) for _, key, *_ in columns] for row in shown], "No results."
+            )
         if out:
             save(out, body, args.force)
             print(f"Wrote {len(raw)} {noun}(s) to {out}", file=sys.stderr)
@@ -374,10 +420,15 @@ def emit(args, raw, shown, columns, color, noun, note=None):
             print(body, end="")
         return
     if out:
-        raise ReviewError("Use --out together with --json or --csv.")
+        raise ReviewError("Use --out together with --json, --csv or --md.")
     if note:
         print(note + "\n")
     table(shown, columns, color=color, noun=noun, wide=getattr(args, "wide", False))
+
+
+def machine(args):
+    """True for output meant for another program: no banner, no color, no hints."""
+    return bool(args.json or getattr(args, "csv", False) or getattr(args, "md", False))
 
 
 def save(path, body, force):
@@ -403,9 +454,149 @@ def severity_line(findings, color):
     )
 
 
+def show_checks(args, color):
+    rows = [
+        {"code": code, "severity": severity, "title": title, "needs": needs or "-"}
+        for code, (severity, title, needs) in CHECKS.items()
+    ]
+    columns = [
+        ("CHECK", "code", 24),
+        ("SEVERITY", "severity", 11),
+        ("FINDING", "title", 46),
+        ("NEEDS", "needs", 13),
+    ]
+    emit(args, rows, rows, columns, color, "check")
+
+
+def show_role(args, client, color):
+    role_id = args.role_id
+    role = client.request("GET", f"{ROLES}/{role_id}")
+    if guid(role.get("id")) != role_id:
+        raise ReviewError("Graph returned a different role.")
+    assigned = client.assignments(role_id)
+    matching = reviews_for_role(client.reviews(), role_id)
+    if args.deep:
+        deepen(client, matching)
+    row = {
+        "role": role,
+        "reviews": matching,
+        "covered": bool(matching),
+        "assignments": len(assigned),
+        "principals": sorted({str(a.get("principalId")) for a in assigned if a.get("principalId")}),
+    }
+    data = {"roles": [role], "reviews": matching, "coverage": [row]}
+    findings = audit(data, today(args))
+    ahead = upcoming(matching, today(args), 365)
+    if args.json:
+        extra = {"assignmentList": assigned, "findings": findings, "upcoming": [r["opens"] for r in ahead]}
+        print(safe_json({**data, **extra}))
+        return
+    reviewers = {user for review in matching for user in reviewer_ids(review)}
+    print(paint(text(role.get("displayName", "Unnamed role")), "bold", color))
+    field("Role ID", role_id, color)
+    field("Type", {True: "Built-in", False: "Custom"}.get(role.get("isBuiltIn"), "-"), color)
+    state = f"Covered by {len(matching)} review(s)" if matching else "NO REVIEW"
+    field("Coverage", state, color, "green" if matching else "yellow")
+    field(
+        "Next review",
+        f"{ahead[0]['opens']} (in {ahead[0]['inDays']} days)" if ahead else "none scheduled",
+        color,
+    )
+    field("Findings", severity_line(findings, color), color)
+    print("\n" + paint(f"DIRECT ASSIGNMENTS ({len(assigned)})", "bold", color))
+    shown = [
+        {**a, "note": "also a reviewer of this role" if str(a.get("principalId")) in reviewers else "-"}
+        for a in assigned
+    ]
+    columns = [
+        ("PRINCIPAL ID", "principalId", 36),
+        ("DIRECTORY SCOPE", "directoryScopeId", 56),
+        ("NOTE", "note", 28),
+    ]
+    table(shown, columns, color=color, noun="assignment")
+    print("\n" + paint(f"REVIEWS ({len(matching)})", "bold", color))
+    opens = {}
+    for item in ahead:
+        opens.setdefault(item["review"].get("id"), item["opens"])
+    shown = [{**r, "schedule": schedule_label(r), "next": opens.get(r.get("id"), "-")} for r in matching]
+    columns = [
+        ("REVIEW", "displayName", 38),
+        ("STATUS", "status", 16, "status"),
+        ("SCHEDULE", "schedule", 18),
+        ("NEXT OPENS", "next", 10),
+        ("REVIEW ID", "id", 36),
+    ]
+    table(shown, columns, color=color, noun="review")
+    print("\n" + paint(f"FINDINGS ({len(findings)})", "bold", color))
+    if not findings:
+        print(paint("Nothing to report for the checks that ran.", "green", color))
+    for item in findings:
+        tag = paint(item["severity"].upper().ljust(7), SEVERITY_COLORS[item["severity"]], color)
+        print(f"  {tag} {text(item['title'])}: {text(item['detail'])}")
+    if not args.deep:
+        print(paint("\nAdd --deep to check instances and decisions.", "dim", color))
+
+
+def show_reviewers(args, client, color):
+    rows = reviewer_load(snapshot(client, assignments=args.assignments, deep=args.deep))
+    shown = [{**row, "list": ", ".join(str(name) for name in row["reviews"])} for row in rows]
+    columns = [
+        ("REVIEWER", "name", 26),
+        ("REVIEWER ID", "id", 36),
+        ("REVIEWS", "count", 7),
+        ("OPEN ITEMS", "open", 10),
+        ("HOLDS ROLE", "conflicts", 10),
+    ]
+    if machine(args):
+        columns.append(("REVIEW NAMES", "list", 0))
+    note = "Users named directly as reviewers. Names appear only where a decision record carries them."
+    emit(args, rows, shown, columns, color, "reviewer", note)
+    if not machine(args) and not (args.assignments and args.deep):
+        print(paint("Add --assignments and --deep for conflicts, open items and names.", "dim", color))
+
+
+def show_trend(args, color):
+    rows = trend([load_baseline(path) for path in args.snapshots])
+    columns = [
+        ("TAKEN", "taken", 10),
+        ("COVERAGE %", "percent", 10),
+        ("COVERED", "covered", 7),
+        ("ROLES", "roles", 5),
+        ("REVIEWS", "reviews", 7),
+        ("HIGH", "high", 4),
+        ("MEDIUM", "medium", 6),
+        ("LOW", "low", 3),
+    ]
+    if machine(args) or args.sort or args.limit is not None:
+        emit(args, rows, rows, columns, color, "snapshot")
+        return
+    if args.out:
+        raise ReviewError("Use --out together with --json, --csv or --md.")
+    print(paint("TREND", "bold", color) + f"  {len(rows)} snapshot(s)\n")
+    header = f"{'TAKEN':<10}  {'COVERAGE':<26}  {'ROLES':<7}  {'REVIEWS':<7}  FINDINGS"
+    print(paint(header, "bold", color))
+    for row in rows:
+        tone = "green" if row["covered"] == row["roles"] else "yellow"
+        bar = meter(row["covered"], row["roles"], color, tone)
+        share = f"{row['covered']}/{row['roles']}"
+        counts = " / ".join(
+            paint(f"{row[level]} {level}", SEVERITY_COLORS[level] if row[level] else "dim", color)
+            for level in SEVERITIES
+        )
+        print(
+            f"{text(row['taken']):<10}  {bar} {row['percent']:>3}%  {share:<7}  {row['reviews']:<7}  {counts}"
+        )
+    if len(rows) > 1:
+        first, last = rows[0], rows[-1]
+        delta = last["percent"] - first["percent"]
+        words = "unchanged" if not delta else f"{'up' if delta > 0 else 'down'} {abs(delta)} points"
+        change = f"\nCoverage {words} since {text(first['taken'])}; high findings {first['high']} to {last['high']}."
+        print(paint(change, "green" if delta > 0 else "yellow" if delta < 0 else "dim", color))
+
+
 def show_audit(args, client, color):
     data = snapshot(client, assignments=args.assignments, deep=args.deep)
-    findings = audit(data, today(args))
+    findings = select(audit(data, today(args)), args.only, args.ignore)
     failed = bool(args.fail_on) and worst(findings, args.fail_on)
     if args.severity:
         findings = [f for f in findings if SEVERITIES.index(f["severity"]) <= SEVERITIES.index(args.severity)]
@@ -417,18 +608,18 @@ def show_audit(args, client, color):
         ("DETAIL", "detail", 200),
         ("ACTION", "action", 200),
     ]
-    if args.json or args.csv or args.sort or args.limit is not None:
+    if machine(args) or args.sort or args.limit is not None:
         emit(
             args,
             findings,
             findings,
-            columns[:4] if not (args.json or args.csv) else columns,
+            columns[:4] if not machine(args) else columns,
             color,
             "finding",
         )
         return 2 if failed else 0
     if args.out:
-        raise ReviewError("Use --out together with --json or --csv.")
+        raise ReviewError("Use --out together with --json, --csv or --md.")
     print(paint("AUDIT", "bold", color) + f"  {len(findings)} finding(s)   " + severity_line(findings, color))
     if not findings:
         print(paint("\nNothing to report for the checks that ran.", "green", color))
@@ -472,7 +663,7 @@ def show_schedule(args, client, color):
         ("SCHEDULE", "schedule", 18),
         ("REVIEW ID", "id", 36),
     ]
-    if args.json or args.csv:
+    if machine(args):
         emit(args, shown, shown, columns, color, "instance")
         return
     print(paint("SCHEDULE", "bold", color) + f"  next {args.days} days from {today(args)}\n")
@@ -715,7 +906,7 @@ def show_decisions(args, client, color):
         ("REVIEWED BY", "reviewer", 24),
         ("JUSTIFICATION", "justification", 44),
     ]
-    if args.json or args.csv:
+    if machine(args):
         emit(args, items, shown, [*columns, ("APPLY RESULT", "applied", 0)], color, "decision")
         return
     total = sum(counts.values())
@@ -751,8 +942,20 @@ def write_report(args, client, tenant, color, opener=None):
     generated = "2026-10-17" if args.demo else datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     build = markdown_report if kind == "md" else html_report
     findings = audit(data, today(args))
+    if not 1 <= args.days <= 1095:
+        raise ReviewError("--days must be between 1 and 1095.")
+    options = {}
+    if kind == "html":
+        history = trend([load_baseline(path) for path in args.history]) if args.history else None
+        options = {"today": today(args), "days": args.days, "history": history}
     page = build(
-        data, tenant=tenant, generated=generated, demo=args.demo, findings=findings, title=args.title
+        data,
+        tenant=tenant,
+        generated=generated,
+        demo=args.demo,
+        findings=findings,
+        title=args.title,
+        **options,
     )
     try:
         target.write_text(page, encoding="utf-8")
@@ -788,6 +991,7 @@ def change(args, client, tenant, color, input_fn):
             duration=args.duration,
             end=args.end,
             title=args.name,
+            notify=args.notify,
         )
         try:
             existing = reviews_for_role(client.reviews(), args.role)
@@ -819,15 +1023,23 @@ def main(argv=None, *, client=None, input_fn=input):
             parser().print_help()
             return 0
         args = parser().parse_args(arguments)
-        offline = args.command == "diff" and bool(args.other)
+        offline = (
+            (args.command == "diff" and bool(args.other))
+            or args.command == "trend"
+            or (args.command == "audit" and args.checks)
+        )
         if args.demo:
             tenant = "DEMO — fictional tenant"
+        elif offline:
+            tenant = "OFFLINE / " + (
+                "two saved snapshots" if args.command == "diff" else "no tenant contacted"
+            )
         else:
-            tenant = "OFFLINE / two saved snapshots" if offline else guid(os.environ.get("AZURE_TENANT_ID"))
+            tenant = guid(os.environ.get("AZURE_TENANT_ID"))
         if client is None and not offline:
             client = DemoClient() if args.demo else GraphClient(get_token())
         args.json = getattr(args, "json", False)
-        quiet = args.json or getattr(args, "csv", False)
+        quiet = machine(args)
         color = use_color(sys.stdout, args.color)
         if not quiet:
             mode = (
@@ -905,8 +1117,16 @@ def main(argv=None, *, client=None, input_fn=input):
             else:
                 review_details(review, color)
                 print(paint(f"\nDecisions: decisions {text(review.get('id', ''))}", "dim", color))
+        elif args.command == "audit" and args.checks:
+            show_checks(args, color)
         elif args.command == "audit":
             return show_audit(args, client, color)
+        elif args.command == "role":
+            show_role(args, client, color)
+        elif args.command == "reviewers":
+            show_reviewers(args, client, color)
+        elif args.command == "trend":
+            show_trend(args, color)
         elif args.command == "schedule":
             show_schedule(args, client, color)
         elif args.command == "suggest":
@@ -923,8 +1143,10 @@ def main(argv=None, *, client=None, input_fn=input):
             show_decisions(args, client, color)
         elif args.command == "report":
             write_report(args, client, tenant, color)
-        else:
+        elif args.command in ("create", "delete"):
             change(args, client, tenant, color, input_fn)
+        else:  # pragma: no cover - a command added to the parser without a handler
+            raise ReviewError("This command is not implemented.")
         return 0
     except (ReviewError, EOFError, KeyboardInterrupt) as error:
         print(

@@ -304,3 +304,114 @@ def test_new_commands_have_plain_ascii_fallback(command, capsys, monkeypatch):
     monkeypatch.setattr(app, "unicode_ok", lambda: False)
     assert main(["--demo", *command]) == 0
     assert capsys.readouterr().out.isascii()
+
+
+PRIVILEGED = "22222222-2222-4222-8222-222222222222"
+
+
+def test_role_dossier_gathers_assignments_reviews_and_findings(capsys):
+    assert main(["--demo", "role", PRIVILEGED, "--deep"]) == 0
+    output = capsys.readouterr().out
+    assert "Covered by 1 review(s)" in output and "Next review  2027-01-01 (in 76 days)" in output
+    assert "also a reviewer of this role" in output and "Review period ended with open decisions" in output
+    assert main(["--demo", "role", ROLE]) == 0
+    output = capsys.readouterr().out
+    assert "NO REVIEW" in output and "none scheduled" in output and "Add --deep" in output
+    assert main(["--demo", "role", PRIVILEGED, "--json"]) == 0
+    record = json.loads(capsys.readouterr().out)
+    assert len(record["assignmentList"]) == 3 and record["upcoming"][0] == "2027-01-01"
+    assert main(["--demo", "role", REVIEWER]) == 1
+    client = DemoClient()
+    client.data["assignments"], client.data["reviews"] = [], []
+    client.data["roles"][0]["id"] = REVIEWER
+    assert main(["--demo", "role", REVIEWER], client=client) == 0
+
+    class Wrong(DemoClient):
+        def request(self, method, path, payload=None):
+            return {"id": REVIEWER}
+
+    assert main(["--demo", "role", ROLE], client=Wrong()) == 1
+
+
+def test_reviewer_workload_counts_open_items_and_conflicts(capsys):
+    assert main(["--demo", "reviewers", "--assignments", "--deep"]) == 0
+    output = capsys.readouterr().out
+    grace = next(line for line in output.splitlines() if "Demo Reviewer Grace" in line)
+    assert grace.split()[-3:] == ["3", "2", "1"] and "Add --assignments" not in output
+    assert main(["--demo", "reviewers"]) == 0
+    assert "Add --assignments and --deep" in capsys.readouterr().out
+    assert main(["--demo", "reviewers", "--deep", "--csv"]) == 0
+    assert "REVIEW NAMES" in capsys.readouterr().out.splitlines()[0]
+
+
+def test_markdown_output_mode_and_check_catalogue(capsys, monkeypatch):
+    assert main(["--demo", "roles", "--md"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:2] == ["| Role | Type | Role id |", "| --- | --- | --- |"] and len(lines) == 6
+    monkeypatch.delenv("AZURE_TENANT_ID", raising=False)
+    assert main(["audit", "--checks"]) == 0
+    output = capsys.readouterr().out
+    assert "OFFLINE / no tenant contacted" in output and "denied-not-applied" in output
+    assert main(["--demo", "audit", "--only", "single-reviewer", "--json"]) == 0
+    assert [f["code"] for f in json.loads(capsys.readouterr().out)] == ["single-reviewer"]
+    assert main(["--demo", "audit", "--ignore", "default-decision", "--fail-on", "high"]) == 0
+    assert "decided automatically" not in capsys.readouterr().out
+    assert main(["--demo", "audit", "--ignore", "nonsense"]) == 1
+    assert "Unknown check 'nonsense'" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as stop:
+        main(["--version"])
+    assert stop.value.code == 0 and "entra-access-review 1." in capsys.readouterr().out
+
+
+def test_trend_reads_snapshots_without_a_tenant(capsys, tmp_path, monkeypatch):
+    monkeypatch.delenv("AZURE_TENANT_ID", raising=False)
+    paths = []
+    for index, taken in enumerate(("2026-07-01", "2026-04-01", "2026-10-01")):
+        client = DemoClient()
+        client.data["reviews"] = client.data["reviews"][: {0: 1, 1: 0, 2: 3}[index]]
+        data = snapshot(client)
+        saved = {"format": "entra-access-review-snapshot/1", "tenant": "t", "taken": taken}
+        saved.update(data=data, findings=audit(data, taken) + [{"severity": "odd"}])
+        paths.append(tmp_path / f"{index}.json")
+        paths[-1].write_text(json.dumps(saved), encoding="utf-8")
+    names = [str(path) for path in paths]
+    assert main(["trend", *names]) == 0
+    output = capsys.readouterr().out
+    assert output.index("2026-04-01") < output.index("2026-07-01") < output.index("2026-10-01")
+    assert "Coverage up 50 points since 2026-04-01" in output and "2/4" in output
+    assert main(["trend", names[0]]) == 0 and "since" not in capsys.readouterr().out
+    assert main(["trend", names[2], names[1]]) == 0
+    assert main(["trend", names[0], names[0]]) == 0
+    assert "Coverage unchanged" in capsys.readouterr().out
+    assert main(["trend", *names, "--json"]) == 0
+    assert [row["percent"] for row in json.loads(capsys.readouterr().out)] == [0, 25, 50]
+    assert main(["trend", *names, "--sort", "taken", "--desc", "--limit", "1"]) == 0
+    assert main(["trend", *names, "--out", str(tmp_path / "x")]) == 1
+    assert main(["trend", str(tmp_path / "missing.json")]) == 1
+    page = tmp_path / "r.html"
+    assert main(["--demo", "report", "--out", str(page), "--history", *names, "--days", "400"]) == 0
+    html = page.read_text(encoding="utf-8")
+    assert "<h2>Trend</h2>" in html and "Upcoming reviews" in html and 'class="donut"' in html
+    assert html.count("<circle") == 5 and "<script" not in html
+    assert main(["--demo", "report", "--out", str(page), "--force", "--days", "0"]) == 1
+    client = DemoClient()
+    client.data["reviews"] = client.data["reviews"][1:2]
+    assert main(["--demo", "report", "--out", str(page), "--force"], client=client) == 0
+    assert "No review opens in this window." in page.read_text(encoding="utf-8")
+    capsys.readouterr()
+    flat = [
+        {"taken": "a", "roles": 0, "covered": 0, "percent": 0, "reviews": 0, "high": 0, "medium": 0, "low": 0}
+    ]
+    assert "<circle" in html_report(
+        {"roles": [], "reviews": [], "coverage": []}, tenant="t", generated="n", history=flat
+    )
+
+
+def test_notify_is_opt_in_and_visible(capsys):
+    args = ["--demo", "create", "--role", ROLE, "--reviewer", REVIEWER]
+    assert main(args) == 0
+    output = capsys.readouterr().out
+    assert "email OFF" in output and '"mailNotificationsEnabled": false' in output
+    assert main([*args, "--notify"]) == 0
+    output = capsys.readouterr().out
+    assert "email ON" in output and '"reminderNotificationsEnabled": true' in output

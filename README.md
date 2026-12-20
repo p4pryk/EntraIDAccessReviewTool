@@ -60,6 +60,8 @@ Put `--demo` before the command to try any of them offline. `python app.py COMMA
 | `assignments --role ID` | Direct active assignments of one role, by principal UUID. |
 | `reviews` | Review definitions with status and schedule. Filter with `--status` and `--role`. |
 | `coverage` | Each role matched to the reviews that name it. `--gaps` shows only unreviewed roles. |
+| `role ROLE_ID` | One role in full: assignments, the reviews that cover it, next review date, findings. |
+| `reviewers` | Reviewer workload: reviews per person, open items, roles they both hold and review. |
 | `details REVIEW_ID` | One review in full: role, scope, schedule, reviewers, safeguards, instances. |
 | `decisions REVIEW_ID` | What reviewers decided in an instance, by whom and why. |
 | `audit` | Findings, most severe first, each with a next step. |
@@ -67,6 +69,7 @@ Put `--demo` before the command to try any of them offline. `python app.py COMMA
 | `suggest` | A ready dry-run `create` command for every role without a review. Sends nothing. |
 | `snapshot --out FILE` | Roles, reviews and findings saved as a JSON baseline. |
 | `diff BASELINE` | What changed since a baseline: coverage, reviews, new and resolved findings. |
+| `trend SNAPSHOT...` | Coverage and findings across several saved snapshots. |
 | `report` | A self-contained HTML or Markdown report. |
 | `create` | Preview a review for one role; `--apply` to confirm and create it. |
 | `delete REVIEW_ID` | Preview deletion of an entire review series; `--apply` to confirm. |
@@ -75,8 +78,8 @@ Options shared by the list commands:
 
 | Option | Effect |
 | --- | --- |
-| `--json`, `--csv` | Complete records for scripts, or the table columns for a spreadsheet. No banner, no color. |
-| `--out FILE`, `--force` | Write JSON or CSV to a file. An existing file is kept unless `--force` is given. |
+| `--json`, `--csv`, `--md` | Complete records for scripts, the table columns for a spreadsheet, or a Markdown table to paste. No banner, no color. |
+| `--out FILE`, `--force` | Write JSON, CSV or Markdown to a file. An existing file is kept unless `--force` is given. |
 | `--sort COLUMN`, `--desc`, `--limit N` | Order and trim rows by a column title, for example `--sort "role id"`. |
 | `--wide` | Never shorten long cells. |
 | `--assignments`, `--deep` | Collect assignment lists, or instances and decisions. More detail, more requests. |
@@ -110,23 +113,24 @@ A review that exists is not always a review that works. `audit` looks for the us
 - a default decision that approves whatever nobody looked at,
 - coverage that is only historical, because every review of the role has finished.
 
-`schedule` shows what opens next, and `suggest` prints the command that would close each gap.
+`schedule` shows what opens next, `suggest` prints the command that would close each gap, and `trend` shows whether things are getting better across saved snapshots.
 
-![Audit output with eight findings ranked by severity, and a timeline of upcoming review instances](docs/assets/audit.png)
+![Audit output with eight findings ranked by severity, a timeline of upcoming review instances, and coverage across three saved snapshots](docs/assets/audit.png)
 
 ```bash
 python app.py --demo audit --assignments --deep
 python app.py --demo schedule --days 180
 python app.py --demo suggest --assignments --reviewer 44444444-4444-4444-8444-444444444444
+python app.py --demo trend examples/history/2026-04-17.json examples/history/2026-07-17.json examples/history/2026-10-17.json
 ```
 
-Without `--assignments` and `--deep`, `audit` runs only the checks its data supports and says which ones it skipped.
+Without `--assignments` and `--deep`, `audit` runs only the checks its data supports and says which ones it skipped. `audit --checks` lists every check; `--only CHECK` and `--ignore CHECK` narrow the run.
 
 ### 3. Hand over a report
 
-`report` writes a single file for people who do not use a terminal: summary tiles, the findings, roles ranked by exposure, and every review with its latest decisions, expandable down to each reviewer's justification. The HTML has no scripts and loads nothing from the network, follows the reader's light or dark setting, and prints cleanly.
+`report` writes a single file for people who do not use a terminal: summary tiles, the findings, roles ranked by exposure, every review with its latest decisions (expandable down to each reviewer's justification), a timeline of upcoming reviews and, with `--history`, a coverage trend from saved snapshots. The HTML has no scripts and loads nothing from the network, follows the reader's light or dark setting, and prints cleanly.
 
-![HTML report with summary tiles, ranked findings, a role table with coverage badges and assignment bars, and a review table with decision progress](docs/assets/report.png)
+![HTML report with summary tiles, ranked findings, role and review tables, a timeline of upcoming reviews and a coverage trend chart](docs/assets/report.png)
 
 ```bash
 python app.py --demo report --assignments --deep --out access-review-report.html
@@ -157,10 +161,11 @@ python app.py --demo create \
 | `--duration` | days each review stays open | 7, or 3 for weekly |
 | `--end` | `YYYY-MM-DD`, stops a recurring series | no end |
 | `--name` | review name | `Review: <role name>` |
+| `--notify` | email reviewers at the start and send reminders | off |
 
 Add `--apply` and the tool prints the plan again and asks you to type a phrase such as `POST 6dc91d1e188d`. The phrase is a hash of the tenant, the target and the payload, so it only confirms the plan you just read. A wrong phrase sends nothing. `delete` works the same way and rereads the review just before deleting, refusing if it changed.
 
-Reviews created by this tool have automatic application of decisions, default decisions and email notifications turned off.
+Reviews created by this tool have automatic application of decisions and default decisions turned off. Email notifications are off unless you add `--notify`.
 
 ## Automate it
 
@@ -224,7 +229,7 @@ A separate read-only app registration is enough for everything except `--apply`.
 
 ## Development
 
-**107 automated tests, 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks formatting, runtime dependency advisories and secrets. [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml)
+**112 automated tests, 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks formatting, runtime dependency advisories and secrets. [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml)
 
 ```bash
 python -m pip install -r requirements-dev.txt
