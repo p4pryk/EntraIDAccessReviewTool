@@ -12,6 +12,7 @@ from uuid import UUID
 
 import requests
 
+__version__ = "1.3.0"
 GRAPH = "https://graph.microsoft.com/v1.0"
 DEFINITIONS = "/identityGovernance/accessReviews/definitions"
 ROLES = "/roleManagement/directory/roleDefinitions"
@@ -195,7 +196,16 @@ LONGEST_REVIEW = {"once": 180, "weekly": 6, "monthly": 27, "quarterly": 89, "hal
 
 
 def build_payload(
-    role, reviewer_ids, frequency, start, assignment="all", *, duration=None, end=None, title=None
+    role,
+    reviewer_ids,
+    frequency,
+    start,
+    assignment="all",
+    *,
+    duration=None,
+    end=None,
+    title=None,
+    notify=False,
 ):
     role_id = guid(role["id"])
     name = role.get("displayName")
@@ -275,8 +285,8 @@ def build_payload(
         },
         "reviewers": [{"query": f"/users/{r}", "queryType": "MicrosoftGraph"} for r in reviewers],
         "settings": {
-            "mailNotificationsEnabled": False,
-            "reminderNotificationsEnabled": False,
+            "mailNotificationsEnabled": bool(notify),
+            "reminderNotificationsEnabled": bool(notify),
             "justificationRequiredOnApproval": True,
             "defaultDecisionEnabled": False,
             "instanceDurationInDays": duration,

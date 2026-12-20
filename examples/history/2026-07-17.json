@@ -1,0 +1,334 @@
+{
+  "format": "entra-access-review-snapshot/1",
+  "tenant": "DEMO \u2014 fictional tenant",
+  "taken": "2026-07-17",
+  "data": {
+    "roles": [
+      {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "displayName": "Demo Security Reader",
+        "isBuiltIn": true
+      },
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "displayName": "Demo Privileged Operator",
+        "isBuiltIn": true
+      },
+      {
+        "id": "88888888-8888-4888-8888-888888888888",
+        "displayName": "Demo Helpdesk Administrator",
+        "isBuiltIn": true
+      },
+      {
+        "id": "99999999-9999-4999-8999-999999999999",
+        "displayName": "Demo Billing Auditor",
+        "isBuiltIn": false
+      }
+    ],
+    "reviews": [
+      {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "displayName": "Demo quarterly access review",
+        "status": "InProgress",
+        "scope": {
+          "@odata.type": "#microsoft.graph.accessReviewQueryScope",
+          "query": "/roleManagement/directory/roleDefinitions/22222222-2222-4222-8222-222222222222",
+          "queryType": "MicrosoftGraph"
+        },
+        "reviewers": [
+          {
+            "query": "/users/44444444-4444-4444-8444-444444444444",
+            "queryType": "MicrosoftGraph"
+          }
+        ],
+        "settings": {
+          "defaultDecisionEnabled": false,
+          "autoApplyDecisionsEnabled": false,
+          "mailNotificationsEnabled": false,
+          "instanceDurationInDays": 7,
+          "recurrence": {
+            "pattern": {
+              "type": "absoluteMonthly",
+              "interval": 3,
+              "dayOfMonth": 1
+            },
+            "range": {
+              "type": "noEnd",
+              "startDate": "2026-07-01"
+            }
+          }
+        },
+        "latestInstance": {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000002",
+          "status": "InProgress",
+          "startDateTime": "2026-10-01T00:00:00Z",
+          "endDateTime": "2026-10-08T00:00:00Z"
+        },
+        "decisionCounts": {
+          "Approve": 1,
+          "Deny": 0,
+          "DontKnow": 0,
+          "NotReviewed": 2
+        },
+        "latestDecisions": [
+          {
+            "id": "cccccccc-cccc-4ccc-8ccc-000000000004",
+            "decision": "Approve",
+            "recommendation": "Approve",
+            "justification": "Still runs the change window.",
+            "principal": {
+              "id": "44444444-4444-4444-8444-444444444444",
+              "displayName": "Demo Operator Ada"
+            },
+            "reviewedBy": {
+              "id": "44444444-4444-4444-8444-444444444444",
+              "displayName": "Demo Reviewer Grace"
+            },
+            "applyResult": "New"
+          },
+          {
+            "id": "cccccccc-cccc-4ccc-8ccc-000000000005",
+            "decision": "NotReviewed",
+            "recommendation": "Deny",
+            "justification": "",
+            "principal": {
+              "id": "77777777-7777-4777-8777-777777777777",
+              "displayName": "Demo Operator Edsger"
+            },
+            "reviewedBy": {
+              "id": "00000000-0000-0000-0000-000000000000",
+              "displayName": ""
+            },
+            "applyResult": "New"
+          },
+          {
+            "id": "cccccccc-cccc-4ccc-8ccc-000000000006",
+            "decision": "NotReviewed",
+            "recommendation": "Approve",
+            "justification": "",
+            "principal": {
+              "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+              "displayName": "Demo Operator Barbara"
+            },
+            "reviewedBy": {
+              "id": "00000000-0000-0000-0000-000000000000",
+              "displayName": ""
+            },
+            "applyResult": "New"
+          }
+        ],
+        "deniedNotApplied": 0
+      }
+    ],
+    "coverage": [
+      {
+        "role": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "displayName": "Demo Security Reader",
+          "isBuiltIn": true
+        },
+        "reviews": [],
+        "covered": false,
+        "assignments": 2,
+        "principals": [
+          "55555555-5555-4555-8555-555555555555",
+          "77777777-7777-4777-8777-777777777777"
+        ]
+      },
+      {
+        "role": {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "displayName": "Demo Privileged Operator",
+          "isBuiltIn": true
+        },
+        "reviews": [
+          {
+            "id": "33333333-3333-4333-8333-333333333333",
+            "displayName": "Demo quarterly access review",
+            "status": "InProgress",
+            "scope": {
+              "@odata.type": "#microsoft.graph.accessReviewQueryScope",
+              "query": "/roleManagement/directory/roleDefinitions/22222222-2222-4222-8222-222222222222",
+              "queryType": "MicrosoftGraph"
+            },
+            "reviewers": [
+              {
+                "query": "/users/44444444-4444-4444-8444-444444444444",
+                "queryType": "MicrosoftGraph"
+              }
+            ],
+            "settings": {
+              "defaultDecisionEnabled": false,
+              "autoApplyDecisionsEnabled": false,
+              "mailNotificationsEnabled": false,
+              "instanceDurationInDays": 7,
+              "recurrence": {
+                "pattern": {
+                  "type": "absoluteMonthly",
+                  "interval": 3,
+                  "dayOfMonth": 1
+                },
+                "range": {
+                  "type": "noEnd",
+                  "startDate": "2026-07-01"
+                }
+              }
+            },
+            "latestInstance": {
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-000000000002",
+              "status": "InProgress",
+              "startDateTime": "2026-10-01T00:00:00Z",
+              "endDateTime": "2026-10-08T00:00:00Z"
+            },
+            "decisionCounts": {
+              "Approve": 1,
+              "Deny": 0,
+              "DontKnow": 0,
+              "NotReviewed": 2
+            },
+            "latestDecisions": [
+              {
+                "id": "cccccccc-cccc-4ccc-8ccc-000000000004",
+                "decision": "Approve",
+                "recommendation": "Approve",
+                "justification": "Still runs the change window.",
+                "principal": {
+                  "id": "44444444-4444-4444-8444-444444444444",
+                  "displayName": "Demo Operator Ada"
+                },
+                "reviewedBy": {
+                  "id": "44444444-4444-4444-8444-444444444444",
+                  "displayName": "Demo Reviewer Grace"
+                },
+                "applyResult": "New"
+              },
+              {
+                "id": "cccccccc-cccc-4ccc-8ccc-000000000005",
+                "decision": "NotReviewed",
+                "recommendation": "Deny",
+                "justification": "",
+                "principal": {
+                  "id": "77777777-7777-4777-8777-777777777777",
+                  "displayName": "Demo Operator Edsger"
+                },
+                "reviewedBy": {
+                  "id": "00000000-0000-0000-0000-000000000000",
+                  "displayName": ""
+                },
+                "applyResult": "New"
+              },
+              {
+                "id": "cccccccc-cccc-4ccc-8ccc-000000000006",
+                "decision": "NotReviewed",
+                "recommendation": "Approve",
+                "justification": "",
+                "principal": {
+                  "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                  "displayName": "Demo Operator Barbara"
+                },
+                "reviewedBy": {
+                  "id": "00000000-0000-0000-0000-000000000000",
+                  "displayName": ""
+                },
+                "applyResult": "New"
+              }
+            ],
+            "deniedNotApplied": 0
+          }
+        ],
+        "covered": true,
+        "assignments": 3,
+        "principals": [
+          "44444444-4444-4444-8444-444444444444",
+          "77777777-7777-4777-8777-777777777777",
+          "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        ]
+      },
+      {
+        "role": {
+          "id": "88888888-8888-4888-8888-888888888888",
+          "displayName": "Demo Helpdesk Administrator",
+          "isBuiltIn": true
+        },
+        "reviews": [],
+        "covered": false,
+        "assignments": 4,
+        "principals": [
+          "44444444-4444-4444-8444-444444444444",
+          "55555555-5555-4555-8555-555555555555",
+          "77777777-7777-4777-8777-777777777777",
+          "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        ]
+      },
+      {
+        "role": {
+          "id": "99999999-9999-4999-8999-999999999999",
+          "displayName": "Demo Billing Auditor",
+          "isBuiltIn": false
+        },
+        "reviews": [],
+        "covered": false,
+        "assignments": 1,
+        "principals": [
+          "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        ]
+      }
+    ]
+  },
+  "findings": [
+    {
+      "severity": "high",
+      "code": "unreviewed-assignments",
+      "title": "Assigned role has no review",
+      "subject": "Demo Helpdesk Administrator",
+      "subjectId": "88888888-8888-4888-8888-888888888888",
+      "detail": "4 direct assignment(s) and no review definition names this role.",
+      "action": "Preview a review with: create --role ROLE_ID --reviewer USER_UUID"
+    },
+    {
+      "severity": "high",
+      "code": "unreviewed-assignments",
+      "title": "Assigned role has no review",
+      "subject": "Demo Security Reader",
+      "subjectId": "11111111-1111-4111-8111-111111111111",
+      "detail": "2 direct assignment(s) and no review definition names this role.",
+      "action": "Preview a review with: create --role ROLE_ID --reviewer USER_UUID"
+    },
+    {
+      "severity": "high",
+      "code": "unreviewed-assignments",
+      "title": "Assigned role has no review",
+      "subject": "Demo Billing Auditor",
+      "subjectId": "99999999-9999-4999-8999-999999999999",
+      "detail": "1 direct assignment(s) and no review definition names this role.",
+      "action": "Preview a review with: create --role ROLE_ID --reviewer USER_UUID"
+    },
+    {
+      "severity": "medium",
+      "code": "reviewer-holds-role",
+      "title": "Reviewer holds the role under review",
+      "subject": "Demo quarterly access review",
+      "subjectId": "33333333-3333-4333-8333-333333333333",
+      "detail": "1 reviewer(s) are directly assigned to the reviewed role: 44444444-4444-4444-8444-444444444444",
+      "action": "Add an independent reviewer so that nobody decides on their own access."
+    },
+    {
+      "severity": "medium",
+      "code": "pending-decisions",
+      "title": "Decisions still pending",
+      "subject": "Demo quarterly access review",
+      "subjectId": "33333333-3333-4333-8333-333333333333",
+      "detail": "2 of 3 item(s) not reviewed; the instance closes 2026-10-08.",
+      "action": "Remind the reviewers: decisions REVIEW_ID --decision NotReviewed"
+    },
+    {
+      "severity": "low",
+      "code": "single-reviewer",
+      "title": "One reviewer only",
+      "subject": "Demo quarterly access review",
+      "subjectId": "33333333-3333-4333-8333-333333333333",
+      "detail": "A single reviewer decides every item; absence blocks the whole review.",
+      "action": "Recreate the review with a second reviewer (repeat --reviewer)."
+    }
+  ]
+}

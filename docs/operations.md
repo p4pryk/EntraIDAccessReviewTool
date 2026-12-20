@@ -34,7 +34,7 @@ Read commands show compact tables by default. Add `--json` after `overview`, `ro
 
 `report` writes a static HTML file (`--out`, default `access-review-report.html`). `--assignments` adds counts and `--deep` adds each review's latest instance and decision progress, at one to two extra requests per review. The file contains no scripts and no external references, and all tenant text is HTML-escaped. An existing file is kept unless `--force` is given. The report holds tenant data: store and share it accordingly.
 
-List commands (`roles`, `reviews`, `coverage`, `assignments`, `decisions`, `audit`, `schedule`) share these options: `--sort COLUMN` by a column title such as `"role id"`, `--desc`, `--limit N`, `--wide` to stop shortening long cells, and `--out FILE` with `--json` or `--csv` to write a file. Exports and reports never replace an existing file without `--force`.
+List commands (`roles`, `reviews`, `coverage`, `assignments`, `decisions`, `audit`, `schedule`) share these options: `--sort COLUMN` by a column title such as `"role id"`, `--desc`, `--limit N`, `--wide` to stop shortening long cells, `--md` for a Markdown table, and `--out FILE` with `--json`, `--csv` or `--md` to write a file. `python app.py --version` prints the version. Exports and reports never replace an existing file without `--force`.
 
 `report` also takes `--format html|md` (default: by file extension), `--title TEXT` and `--open`. The Markdown report escapes markup in tenant text. Both formats include the audit findings for the data that was collected.
 
@@ -59,13 +59,23 @@ List commands (`roles`, `reviews`, `coverage`, `assignments`, `decisions`, `audi
 
 `--severity LEVEL` filters the list; `--fail-on LEVEL` exits with status 2 when a finding is at least that severe, before filtering. Findings are heuristics over review configuration, not a risk rating of roles: the tool still has no list of privileged roles. "Reviewer holds the role" compares reviewer user UUIDs with direct active assignments only.
 
+`audit --checks` prints this catalogue with the check codes and makes no request. `--only CODE` and `--ignore CODE` (both repeatable) restrict which findings are reported and counted by `--fail-on`; an unknown code is an error.
+
+### One role, and the people who review
+
+`role ROLE_ID` gathers one role's definition, direct assignments, the reviews that name it, its next computed review date and its findings. It marks assignees who are also reviewers of that role. `--deep` adds the instance and decision checks.
+
+`reviewers` lists the users named directly as reviewers with the number of reviews each decides. `--deep` adds open decision items in in-progress instances (counted once per reviewer of that review) and display names where a decision record carries one; `--assignments` adds how many reviewed roles the reviewer also holds. Reviewers given as groups or managers are not expanded.
+
 ### Schedule, suggestions and baselines
 
 `schedule` computes upcoming instance start dates locally from each definition's recurrence (`--days N`, default 180, at most 1095; `--role` to filter). It covers one-time, weekly and day-of-month patterns; other patterns are omitted. Dates are estimates of when the service opens instances.
 
 `suggest` prints one dry-run `create` command per role without a review (`--reviewer`, `--frequency`, `--assignments` to order by assignment count). It sends no writes and creates nothing; bulk creation remains unsupported by design.
 
-`snapshot --out FILE` saves roles, reviews, coverage and findings as JSON. `diff FILE` compares that baseline with the tenant now; `diff OLD --with NEW` compares two files without authentication or any Graph call. It reports coverage gained and lost, roles and reviews added and removed, status changes, and new and resolved findings. `--fail-on-new LEVEL` exits with status 2. Use the same `--assignments`/`--deep` flags for both sides, otherwise findings appear or disappear because checks did not run. Snapshot files contain tenant data and are read as untrusted input: shape-checked, size-limited and escaped on display.
+`snapshot --out FILE` saves roles, reviews, coverage and findings as JSON. `diff FILE` compares that baseline with the tenant now; `diff OLD --with NEW` compares two files without authentication or any Graph call. It reports coverage gained and lost, roles and reviews added and removed, status changes, and new and resolved findings. `--fail-on-new LEVEL` exits with status 2. Use the same `--assignments`/`--deep` flags for both sides, otherwise findings appear or disappear because checks did not run. `trend A.json B.json ...` reads several snapshots, orders them by date and shows coverage and finding counts for each, with no authentication. `report --history A.json B.json ...` adds the same trend as a chart, and `report --days N` sets the window of its upcoming-review timeline.
+
+Snapshot files contain tenant data and are read as untrusted input: shape-checked, size-limited and escaped on display.
 
 Coverage means a definition exists: it does not prove that a review is current, complete, or that its decisions were applied. Reviews of groups that hold a role are not matched.
 
@@ -74,6 +84,8 @@ Color is used only when standard output is a terminal. Set `NO_COLOR=1` to disab
 Use one role per create. Repeat `--reviewer USER_UUID` for up to ten explicit reviewers. UUID syntax is checked locally; reviewer existence, eligibility and independence must be verified by the operator. The service can reject invalid reviewer objects. Automatic self-review and bulk creation have been removed.
 
 `create` and `delete` are dry runs by default. Add `--apply` to print the complete plan and require an exact typed phrase (`POST <plan hash>` or `DELETE <plan hash>`). The hash covers the tenant, target and payload. A wrong phrase or EOF sends no write. A delete removes the **entire review series**; the tool rereads its definition immediately before deletion and aborts if it changed. This check is not atomic: Graph offers no transaction across the preview and delete.
+
+`--notify` turns on the start email and reminders for reviewers; it is off by default and shown in the plan as `email ON`.
 
 Create options: `--name TEXT` replaces the default `Review: <role name>` (1–120 characters, no control characters). `--duration DAYS` sets how long each review stays open; it must fit inside the interval (weekly up to 6, monthly 27, quarterly 89, half-yearly and one-time 180). `--end YYYY-MM-DD` stops a recurring series after that date; without it the series has no end. All three are part of the plan hash.
 
@@ -87,7 +99,7 @@ Live mode is opt-in: omit `--demo`. Configure a Microsoft Entra app registration
 | --- | --- |
 | `roles`, `assignments` | `RoleManagement.Read.Directory` |
 | `reviews`, `details`, `decisions`, deletion preview | `AccessReview.Read.All` |
-| `overview`, `report`, `coverage`, `audit`, `suggest`, `snapshot`, `diff` | `RoleManagement.Read.Directory` + `AccessReview.Read.All` |
+| `overview`, `report`, `coverage`, `audit`, `role`, `reviewers`, `suggest`, `snapshot`, `diff` | `RoleManagement.Read.Directory` + `AccessReview.Read.All` |
 | `schedule` | `AccessReview.Read.All` |
 | Creation preview (reads role definition) | `RoleManagement.Read.Directory`; the duplicate warning also needs `AccessReview.Read.All` and reports "Not checked" without it |
 | Create | `RoleManagement.Read.Directory` + `AccessReview.ReadWrite.All` |

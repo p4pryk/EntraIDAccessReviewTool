@@ -249,3 +249,80 @@ def compare(old, new, old_findings, new_findings):
         "findingsNew": [f for f in new_findings if key(f) not in old_keys],
         "findingsResolved": [f for f in old_findings if key(f) not in new_keys],
     }
+
+
+CHECKS = {
+    "unreviewed-assignments": ("high", "Assigned role has no review", "--assignments"),
+    "unreviewed-role": ("medium", "Role has no review (assignments not counted)", ""),
+    "unreviewed-empty-role": ("low", "Unassigned role has no review", "--assignments"),
+    "stale-coverage": ("medium", "Coverage is historical", ""),
+    "default-decision": ("high/medium", "Unreviewed access is decided automatically", ""),
+    "auto-apply": ("low", "Decisions are applied automatically", ""),
+    "self-review": ("medium", "Principals review their own access", ""),
+    "single-reviewer": ("low", "One reviewer only", ""),
+    "reviewer-holds-role": ("medium", "Reviewer holds the role under review", "--assignments"),
+    "overdue-decisions": ("high", "Review period ended with open decisions", "--deep"),
+    "pending-decisions": ("medium", "Decisions still pending", "--deep"),
+    "denied-not-applied": ("high", "Denied access was not removed", "--deep"),
+}
+
+
+def select(findings, only=None, ignore=None):
+    """Keep or drop findings by check code. Unknown codes are an error, not a silent no-op."""
+    for code in [*(only or []), *(ignore or [])]:
+        if code not in CHECKS:
+            raise ReviewError(f"Unknown check '{code}'. List them with: audit --checks")
+    kept = [item for item in findings if not only or item["code"] in only]
+    return [item for item in kept if item["code"] not in (ignore or [])]
+
+
+def reviewer_load(data):
+    """Per reviewer: reviews they decide, items still open, and roles they both hold and review."""
+    principals = {}
+    for row in data["coverage"]:
+        for review in row["reviews"]:
+            principals.setdefault(review.get("id"), set()).update(row.get("principals") or [])
+    names, load = {}, {}
+    for review in data["reviews"]:
+        for item in review.get("latestDecisions") or []:
+            person = item.get("reviewedBy")
+            if isinstance(person, dict) and person.get("displayName") and person.get("id"):
+                names[str(person["id"]).lower()] = person["displayName"]
+    for review in data["reviews"]:
+        instance = review.get("latestInstance")
+        open_now = isinstance(instance, dict) and str(instance.get("status")) == "InProgress"
+        pending = (review.get("decisionCounts") or {}).get("NotReviewed", 0) if open_now else 0
+        for user in dict.fromkeys(reviewer_ids(review)):
+            entry = load.setdefault(
+                user, {"id": user, "name": names.get(user, "-"), "reviews": [], "open": 0, "conflicts": 0}
+            )
+            entry["reviews"].append(review.get("displayName", "-"))
+            entry["open"] += pending
+            entry["conflicts"] += user in principals.get(review.get("id"), ())
+    rows = sorted(load.values(), key=lambda entry: (-entry["open"], -len(entry["reviews"]), entry["id"]))
+    for entry in rows:
+        entry["count"] = len(entry["reviews"])
+    return rows
+
+
+def trend(snapshots):
+    """One row per saved snapshot, oldest first: coverage and finding counts over time."""
+    rows = []
+    for saved in sorted(snapshots, key=lambda item: str(item.get("taken", ""))):
+        coverage_rows = saved["data"]["coverage"]
+        covered = sum(bool(row.get("covered")) for row in coverage_rows)
+        counts = {level: 0 for level in SEVERITIES}
+        for item in saved["findings"]:
+            if item.get("severity") in counts:
+                counts[item["severity"]] += 1
+        rows.append(
+            {
+                "taken": str(saved.get("taken", "-")),
+                "roles": len(coverage_rows),
+                "covered": covered,
+                "percent": round(100 * covered / len(coverage_rows)) if coverage_rows else 0,
+                "reviews": len(saved["data"]["reviews"]),
+                **counts,
+            }
+        )
+    return rows

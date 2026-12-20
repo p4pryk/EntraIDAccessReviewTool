@@ -1,0 +1,101 @@
+{
+  "format": "entra-access-review-snapshot/1",
+  "tenant": "DEMO \u2014 fictional tenant",
+  "taken": "2026-04-17",
+  "data": {
+    "roles": [
+      {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "displayName": "Demo Security Reader",
+        "isBuiltIn": true
+      },
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "displayName": "Demo Privileged Operator",
+        "isBuiltIn": true
+      },
+      {
+        "id": "88888888-8888-4888-8888-888888888888",
+        "displayName": "Demo Helpdesk Administrator",
+        "isBuiltIn": true
+      }
+    ],
+    "reviews": [],
+    "coverage": [
+      {
+        "role": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "displayName": "Demo Security Reader",
+          "isBuiltIn": true
+        },
+        "reviews": [],
+        "covered": false,
+        "assignments": 2,
+        "principals": [
+          "55555555-5555-4555-8555-555555555555",
+          "77777777-7777-4777-8777-777777777777"
+        ]
+      },
+      {
+        "role": {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "displayName": "Demo Privileged Operator",
+          "isBuiltIn": true
+        },
+        "reviews": [],
+        "covered": false,
+        "assignments": 3,
+        "principals": [
+          "44444444-4444-4444-8444-444444444444",
+          "77777777-7777-4777-8777-777777777777",
+          "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        ]
+      },
+      {
+        "role": {
+          "id": "88888888-8888-4888-8888-888888888888",
+          "displayName": "Demo Helpdesk Administrator",
+          "isBuiltIn": true
+        },
+        "reviews": [],
+        "covered": false,
+        "assignments": 4,
+        "principals": [
+          "44444444-4444-4444-8444-444444444444",
+          "55555555-5555-4555-8555-555555555555",
+          "77777777-7777-4777-8777-777777777777",
+          "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        ]
+      }
+    ]
+  },
+  "findings": [
+    {
+      "severity": "high",
+      "code": "unreviewed-assignments",
+      "title": "Assigned role has no review",
+      "subject": "Demo Helpdesk Administrator",
+      "subjectId": "88888888-8888-4888-8888-888888888888",
+      "detail": "4 direct assignment(s) and no review definition names this role.",
+      "action": "Preview a review with: create --role ROLE_ID --reviewer USER_UUID"
+    },
+    {
+      "severity": "high",
+      "code": "unreviewed-assignments",
+      "title": "Assigned role has no review",
+      "subject": "Demo Privileged Operator",
+      "subjectId": "22222222-2222-4222-8222-222222222222",
+      "detail": "3 direct assignment(s) and no review definition names this role.",
+      "action": "Preview a review with: create --role ROLE_ID --reviewer USER_UUID"
+    },
+    {
+      "severity": "high",
+      "code": "unreviewed-assignments",
+      "title": "Assigned role has no review",
+      "subject": "Demo Security Reader",
+      "subjectId": "11111111-1111-4111-8111-111111111111",
+      "detail": "2 direct assignment(s) and no review definition names this role.",
+      "action": "Preview a review with: create --role ROLE_ID --reviewer USER_UUID"
+    }
+  ]
+}

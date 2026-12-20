@@ -6,6 +6,8 @@ Sources are kept beside the PNGs in `docs/assets/`. No external fonts, stock pho
 
 From the repository root, after installing runtime dependencies:
 
+The builder also rewrites the three fictional baselines in `examples/history/` that feed the trend.
+
 ```bash
 python scripts/build_readme_assets.py
 python examples/demo.py > examples/demo-transcript.txt
