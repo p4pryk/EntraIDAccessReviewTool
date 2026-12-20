@@ -1,26 +1,24 @@
-![Entra ID Access Review Tool — inspect access, review scope, confirm changes](docs/assets/readme-hero.png)
+![Entra ID Access Review Tool: terminal overview of roles, reviews, coverage and findings](docs/assets/readme-hero.png)
 
 # Entra ID Access Review Tool
 
-**Make directory-role access reviews deliberate, visible and repeatable.**
+**Know which directory roles nobody reviews, and fix that one deliberate step at a time.**
 
-Inspect Microsoft Entra directory roles and assignments, see which roles no review covers, audit the review setup for risky gaps, share a report, preview a scoped access review, and require explicit confirmation before creating or deleting a review series. A small Python CLI built around Microsoft Graph, least privilege and clear operator control.
+A Python command-line tool for Microsoft Entra access reviews of directory roles. It shows which roles have a review and which do not, points out weak spots in the reviews you already have, writes a report you can hand to someone else, and creates or deletes a review only after you have read the exact change and typed its confirmation phrase.
 
-[Quick start](#try-the-offline-demo) · [Screenshots](#see-it-in-action) · [Operating guide](docs/operations.md) · [Validation](VALIDATION.md) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [Commands](#commands) · [Tour](#a-short-tour) · [Automation](#automate-it) · [Live tenant](#use-it-on-a-live-tenant) · [Operating guide](docs/operations.md)
 
-## Why this tool
+## What it does
 
-Privileged access deserves a clear review process. This tool makes the scope and consequences visible before a request reaches Microsoft Graph.
-
-| Inspect | Plan | Confirm |
+| See | Judge | Change |
 | --- | --- | --- |
-| List role definitions, direct active assignments and existing reviews. See which roles have no review at all. | Target one role, choose active or eligible user assignments, and specify reviewers and a schedule. | Inspect the full plan and type its exact confirmation phrase before a write. |
+| Roles, direct assignments, review definitions, instances and reviewer decisions, as tables, JSON or CSV. | Coverage per role, findings ranked by severity, upcoming review dates, and what changed since a saved baseline. | One review for one role, with explicit reviewers. Dry run by default; a write needs a typed phrase bound to that plan. |
 
-Dry run is the default. Automatic application of decisions, default decisions and email notifications are disabled. The tool does not change role assignments, accounts or group memberships.
+Everything except `create --apply` and `delete --apply` is read-only. The tool never changes role assignments, accounts or group memberships, and never applies review decisions.
 
-## Try the offline demo
+## Quick start
 
-**Python 3.11–3.13. No tenant, login or cloud resources needed.**
+**Python 3.11–3.13. The demo needs no tenant, login or network.**
 
 ```bash
 git clone https://github.com/p4pryk/EntraIDAccessReviewTool.git
@@ -40,46 +38,81 @@ source .venv/bin/activate
 .venv\Scripts\Activate.ps1
 ```
 
+Install the single runtime dependency and look around:
+
 ```bash
 python -m pip install -r requirements.txt
 python app.py --demo overview --assignments
-python examples/demo.py
+python app.py --demo audit --assignments --deep
+python app.py --demo report --assignments --deep --open
 ```
 
-The walkthrough runs the actual CLI through a complete fictional lifecycle: inspect → preview → confirm creation → inspect the result → preview deletion → confirm deletion. It shares an in-memory fixture across commands and resets on exit. Its date is fixed for reproducibility.
+`--demo` runs every command against a small fictional tenant held in memory. Nothing is sent anywhere, and simulated changes are discarded when the command exits. For a scripted run of the whole create-and-delete lifecycle, use `python examples/demo.py`.
 
-## See it in action
+## Commands
 
-### Inspect roles and assignments
+Put `--demo` before the command to try any of them offline. `python app.py COMMAND --help` lists every option.
 
-Readable tables keep names, IDs and review status together. Filter with `roles --search`, `reviews --status` and `reviews --role`. Add `--json` to a read command for complete records suitable for scripts, or `--csv` for a spreadsheet. List commands also take `--sort COLUMN`, `--desc`, `--limit N`, `--wide` and `--out FILE`. Colors appear only in an interactive terminal; `NO_COLOR` turns them off.
+| Command | What you get |
+| --- | --- |
+| `overview` | One screen: role and review counts, coverage, what needs attention, roles without a review. |
+| `roles` | Role definitions. Filter with `--search` and `--type builtin\|custom`. |
+| `assignments --role ID` | Direct active assignments of one role, by principal UUID. |
+| `reviews` | Review definitions with status and schedule. Filter with `--status` and `--role`. |
+| `coverage` | Each role matched to the reviews that name it. `--gaps` shows only unreviewed roles. |
+| `details REVIEW_ID` | One review in full: role, scope, schedule, reviewers, safeguards, instances. |
+| `decisions REVIEW_ID` | What reviewers decided in an instance, by whom and why. |
+| `audit` | Findings, most severe first, each with a next step. |
+| `schedule` | When reviews open next, as a timeline and a table. |
+| `suggest` | A ready dry-run `create` command for every role without a review. Sends nothing. |
+| `snapshot --out FILE` | Roles, reviews and findings saved as a JSON baseline. |
+| `diff BASELINE` | What changed since a baseline: coverage, reviews, new and resolved findings. |
+| `report` | A self-contained HTML or Markdown report. |
+| `create` | Preview a review for one role; `--apply` to confirm and create it. |
+| `delete REVIEW_ID` | Preview deletion of an entire review series; `--apply` to confirm. |
 
-![Actual offline CLI output showing role definitions, principal assignment IDs and an existing review with its schedule](docs/assets/inventory.png)
+Options shared by the list commands:
+
+| Option | Effect |
+| --- | --- |
+| `--json`, `--csv` | Complete records for scripts, or the table columns for a spreadsheet. No banner, no color. |
+| `--out FILE`, `--force` | Write JSON or CSV to a file. An existing file is kept unless `--force` is given. |
+| `--sort COLUMN`, `--desc`, `--limit N` | Order and trim rows by a column title, for example `--sort "role id"`. |
+| `--wide` | Never shorten long cells. |
+| `--assignments`, `--deep` | Collect assignment lists, or instances and decisions. More detail, more requests. |
+
+Color is used only in an interactive terminal. `--color always|never` before the command, or `NO_COLOR=1`, overrides that.
+
+## A short tour
+
+Every image below is captured output from the real CLI in demo mode. The data is fictional.
+
+### 1. Find the roles nobody reviews
+
+`coverage` pairs each role with the review definitions whose scope names it. With `--assignments` it also counts direct assignments, so the gaps that matter most are obvious. `decisions` then shows how an existing review is actually going.
+
+![Coverage table with assignment counts and two roles without a review, followed by reviewer decisions for the latest instance of a quarterly review](docs/assets/coverage.png)
 
 ```bash
-python app.py --demo reviews --status InProgress
-python app.py --demo roles --search operator --json
-python app.py --demo assignments --role 11111111-1111-4111-8111-111111111111
-```
-
-### Find the gaps
-
-`overview` summarises the tenant on one screen. `coverage` matches every role to the review definitions whose scope names it, so unreviewed roles stand out; `--assignments` adds how many direct assignments each role has, `--gaps` lists only unreviewed roles and `--fail-on-gaps` exits with status 2 for scheduled checks. `details` reads one review in full, and `decisions` lists what reviewers decided, by whom and why.
-
-![Offline coverage table with assignment counts and two roles without a review, followed by reviewer decisions for the latest instance of a quarterly review](docs/assets/coverage.png)
-
-```bash
-python app.py --demo overview --assignments
-python app.py --demo coverage --gaps --fail-on-gaps
-python app.py --demo details 33333333-3333-4333-8333-333333333333
+python app.py --demo coverage --assignments
+python app.py --demo coverage --gaps --assignments --sort assignments --desc
 python app.py --demo decisions 33333333-3333-4333-8333-333333333333
 ```
 
-### Audit the setup and look ahead
+### 2. Check the reviews you already have
 
-`audit` turns the same data into findings, most severe first, each with a next step: assigned roles nobody reviews, decisions left open after a review period ended, denied access that was never removed, reviewers who hold the role they review, default decisions that approve by silence. `--fail-on high` exits with status 2 for scheduled checks. `schedule` shows when reviews open next as a timeline, and `suggest` prints a ready dry-run `create` command for every unreviewed role.
+A review that exists is not always a review that works. `audit` looks for the usual ways it fails:
 
-![Offline audit output with eight findings ranked by severity and a timeline of upcoming review instances](docs/assets/audit.png)
+- a role with assignments and no review at all,
+- a review period that ended with decisions still open,
+- denied access that was never removed,
+- a reviewer who holds the role they are reviewing,
+- a default decision that approves whatever nobody looked at,
+- coverage that is only historical, because every review of the role has finished.
+
+`schedule` shows what opens next, and `suggest` prints the command that would close each gap.
+
+![Audit output with eight findings ranked by severity, and a timeline of upcoming review instances](docs/assets/audit.png)
 
 ```bash
 python app.py --demo audit --assignments --deep
@@ -87,55 +120,111 @@ python app.py --demo schedule --days 180
 python app.py --demo suggest --assignments --reviewer 44444444-4444-4444-8444-444444444444
 ```
 
-Track change over time with a saved baseline:
+Without `--assignments` and `--deep`, `audit` runs only the checks its data supports and says which ones it skipped.
 
-```bash
-python app.py --demo snapshot --assignments --deep --out baseline.json
-python app.py --demo diff baseline.json --assignments --deep --fail-on-new high
-```
+### 3. Hand over a report
 
-### Share a report
+`report` writes a single file for people who do not use a terminal: summary tiles, the findings, roles ranked by exposure, and every review with its latest decisions, expandable down to each reviewer's justification. The HTML has no scripts and loads nothing from the network, follows the reader's light or dark setting, and prints cleanly.
 
-`report` writes one self-contained HTML file for people who do not use the terminal: coverage tiles, audit findings, roles ranked by exposure, and every review with its latest decisions, expandable to each reviewer's justification. `--format md` (or a `.md` file name) writes the same report as Markdown for tickets and wikis; `--title` sets the heading and `--open` opens it in the browser. It has no scripts and makes no external requests, follows the reader's light or dark setting, and prints cleanly. It never replaces an existing file unless you add `--force`.
-
-![Generated HTML report with summary tiles, ranked findings, a role table with coverage badges and assignment bars, and a review table with decision progress](docs/assets/report.png)
+![HTML report with summary tiles, ranked findings, a role table with coverage badges and assignment bars, and a review table with decision progress](docs/assets/report.png)
 
 ```bash
 python app.py --demo report --assignments --deep --out access-review-report.html
+python app.py --demo report --assignments --deep --out access-review-report.md
+python app.py --demo report --title "Q4 role review" --out q4.html --open
 ```
 
-### Preview the change
+A `.md` file name, or `--format md`, gives the same report as Markdown for tickets and wikis.
 
-The summary exposes the target tenant, scope, schedule and safeguards, and warns when a review already targets the same role. The complete payload follows it. `--apply` asks for a confirmation phrase bound to that specific plan; a wrong phrase sends no write.
+### 4. Create a review, deliberately
 
-![Offline access review preview with eligible-user scope, quarterly schedule, disabled automatic decisions and full payload](docs/assets/change-preview.png)
+`create` targets one role and takes explicit reviewer UUIDs. It prints a summary, then the complete payload, and stops. It also warns when a review already targets the same role.
+
+![Change preview with eligible-user scope, quarterly schedule, disabled automatic decisions and the full payload](docs/assets/change-preview.png)
 
 ```bash
 python app.py --demo create \
   --role 11111111-1111-4111-8111-111111111111 \
   --reviewer 44444444-4444-4444-8444-444444444444 \
-  --assignment eligible --frequency quarterly --dry-run
+  --assignment eligible --frequency quarterly
 ```
 
-Optional `--name`, `--duration DAYS` and `--end YYYY-MM-DD` set the review name, how long each review stays open and when a recurring series stops. Each appears in the summary and the payload before you confirm.
+| Option | Values | Default |
+| --- | --- | --- |
+| `--assignment` | `all`, `active`, `eligible` | `all` |
+| `--frequency` | `once`, `weekly`, `monthly`, `quarterly`, `halfyearly` | `once` |
+| `--start` | `YYYY-MM-DD` | today (UTC) |
+| `--duration` | days each review stays open | 7, or 3 for weekly |
+| `--end` | `YYYY-MM-DD`, stops a recurring series | no end |
+| `--name` | review name | `Review: <role name>` |
 
-All images render captured output from the real offline CLI. They contain fictional data. The preview image separates the summary and payload for readability; it does not represent a web UI. [Full walkthrough transcript](examples/demo-transcript.txt) · [Reproduce the images](docs/visuals.md).
+Add `--apply` and the tool prints the plan again and asks you to type a phrase such as `POST 6dc91d1e188d`. The phrase is a hash of the tenant, the target and the payload, so it only confirms the plan you just read. A wrong phrase sends nothing. `delete` works the same way and rereads the review just before deleting, refusing if it changed.
 
-## Built for careful operations
+Reviews created by this tool have automatic application of decisions, default decisions and email notifications turned off.
 
-- **Minimum permissions:** directory-role inspection uses `RoleManagement.Read.Directory`; access-review reads use `AccessReview.Read.All`. Writes require `AccessReview.ReadWrite.All`.
-- **Bounded network behavior:** timeouts, guarded pagination and limited throttling retries. Ambiguous writes are not automatically replayed.
-- **Explicit changes:** one role per creation, explicit reviewer UUIDs, dry runs and exact confirmation. Deletion previews the entire review series and checks for changes before sending the request.
-- **Credential hygiene:** credentials come from the process environment; errors omit remote response bodies and secrets. Remote text is escaped for terminal display.
-- **Offline verification:** deterministic fixtures, unit tests, subprocess tests and a real loopback HTTP simulator cover the main lifecycle and failure paths.
+## Automate it
 
-The tool reviews user assignments to Microsoft Entra directory roles. The [operating guide](docs/operations.md) covers authentication, minimum permissions, reviewer selection and supported schedules.
+Read commands are built for scheduled checks as well as for people.
 
-## Tested across Linux and Windows
+| Command | Exits with status 2 when |
+| --- | --- |
+| `coverage --fail-on-gaps` | any role has no review |
+| `audit --fail-on LEVEL` | a finding is at least `high`, `medium` or `low` |
+| `diff BASELINE --fail-on-new LEVEL` | a finding that severe appeared since the baseline |
 
-**107 automated tests with 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks code quality, runtime dependency advisories and secrets.
+Status 0 means the command ran and the condition did not trigger; status 1 means an error, with a short message on standard error.
 
-The test suite exercises the review lifecycle against a local HTTP Graph simulator, including pagination, throttling, exact confirmation and failure handling. Live read-only checks additionally verified directory-role definitions and direct assignments. See the [test results](VALIDATION.md) and [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml).
+Track drift against a saved baseline:
+
+```bash
+python app.py snapshot --assignments --deep --out baseline.json
+# later, on a schedule
+python app.py diff baseline.json --assignments --deep --fail-on-new high
+```
+
+`diff OLD.json --with NEW.json` compares two saved files without credentials or any network call.
+
+## Use it on a live tenant
+
+Leave out `--demo`. The tool signs in as an app registration with client credentials, read from the environment:
+
+```text
+AZURE_TENANT_ID=<directory UUID>
+AZURE_CLIENT_ID=<application UUID>
+AZURE_CLIENT_SECRET=<secret value>
+```
+
+Grant application permissions with admin consent, and no more than the work needs:
+
+| You want to | Application permissions |
+| --- | --- |
+| List roles and assignments | `RoleManagement.Read.Directory` |
+| Read reviews, instances, decisions and the schedule | `AccessReview.Read.All` |
+| Run `overview`, `coverage`, `audit`, `report`, `snapshot`, `diff` | both of the above |
+| Create or delete a review | `AccessReview.ReadWrite.All`, plus `RoleManagement.Read.Directory` to create |
+
+A separate read-only app registration is enough for everything except `--apply`. Credentials are never read from files or arguments and never written to disk. The [operating guide](docs/operations.md) covers setup, licensing, review scopes, every finding and the network behavior in detail.
+
+## Safety model
+
+- **Writes are rare and explicit.** Two commands can write, both default to a dry run, and both need a typed phrase tied to the displayed plan.
+- **One thing at a time.** One role per review, explicit reviewer UUIDs, no bulk creation. `suggest` prints commands; it does not run them.
+- **Careful with the network.** Timeouts, a page limit, bounded retries on throttling. A write whose outcome is unknown is never repeated automatically.
+- **Careful with secrets and remote text.** Errors show a status and a hint, never a response body or a token. Names from the tenant are escaped before they reach your terminal, a CSV cell, the HTML report or a Markdown table.
+- **Files are yours to protect.** Reports, exports and snapshots contain tenant data, and are never overwritten without `--force`.
+
+## What it does not do
+
+- It reviews **user assignments to directory roles**. Group membership, application access and Azure resource roles are out of scope; a review of a group that holds a role is listed, but is not counted as coverage of that role.
+- Coverage means a review definition names the role. It does not prove the review is current or that its decisions were applied; `audit --deep` checks part of that.
+- Findings are heuristics about review configuration. The tool has no list of privileged roles and does not rate roles by risk.
+- `assignments` and the assignment counts cover direct active assignments. Eligible assignments and members of role-assignable groups are not counted.
+- Schedule dates are computed locally from each review's recurrence and are estimates.
+- Against a live tenant, only the role and assignment listings have been verified. The remaining commands are tested against the offline fixture and a local Graph simulator; see [VALIDATION.md](VALIDATION.md).
+
+## Development
+
+**107 automated tests, 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks formatting, runtime dependency advisories and secrets. [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml)
 
 ```bash
 python -m pip install -r requirements-dev.txt
@@ -144,18 +233,15 @@ python -m ruff format --check .
 python -m pytest --cov=app --cov=report --cov=audit --cov=schedule --cov=entra_access_review --cov-fail-under=90
 ```
 
-## Project structure
-
 ```text
-app.py                  CLI, readable output and change confirmation
-entra_access_review.py  Graph client, payloads, plans and offline fixture client
-report.py               HTML and Markdown reports, CSV export and tenant snapshot
+app.py                  Commands, terminal output and change confirmation
+entra_access_review.py  Graph client, review payloads, plans and the offline fixture client
 audit.py                Findings and snapshot comparison
 schedule.py             Upcoming review instances and the timeline
-examples/               Fictional data and complete demo walkthrough
+report.py               HTML and Markdown reports, CSV export and the tenant snapshot
+examples/               Fictional tenant data and the scripted walkthrough
 tests/                  Unit, CLI and loopback HTTP integration tests
-docs/                   Operating guide and reproducible README visuals
-.github/workflows/      CI checks; no tenant secrets required
+docs/                   Operating guide and the sources of the images above
 ```
 
-The implementation focuses on access governance with a small Python codebase. See [CHANGELOG.md](CHANGELOG.md) for the migration from the original menu-based version.
+More: [operating guide](docs/operations.md) · [test results](VALIDATION.md) · [changelog](CHANGELOG.md) · [walkthrough transcript](examples/demo-transcript.txt) · [how the images are made](docs/visuals.md)
