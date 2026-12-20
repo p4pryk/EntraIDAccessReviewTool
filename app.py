@@ -573,7 +573,7 @@ def show_trend(args, color):
     if args.out:
         raise ReviewError("Use --out together with --json, --csv or --md.")
     print(paint("TREND", "bold", color) + f"  {len(rows)} snapshot(s)\n")
-    header = f"{'TAKEN':<10}  {'COVERAGE':<26}  {'ROLES':<7}  {'REVIEWS':<7}  FINDINGS"
+    header = f"{'TAKEN':<10}  {'COVERAGE':<25}  {'ROLES':<7}  {'REVIEWS':<7}  FINDINGS"
     print(paint(header, "bold", color))
     for row in rows:
         tone = "green" if row["covered"] == row["roles"] else "yellow"
