@@ -4,7 +4,7 @@
 
 **Make directory-role access reviews deliberate, visible and repeatable.**
 
-Inspect Microsoft Entra directory roles and assignments, see which roles no review covers, preview a scoped access review, and require explicit confirmation before creating or deleting a review series. A small Python CLI built around Microsoft Graph, least privilege and clear operator control.
+Inspect Microsoft Entra directory roles and assignments, see which roles no review covers, audit the review setup for risky gaps, share a report, preview a scoped access review, and require explicit confirmation before creating or deleting a review series. A small Python CLI built around Microsoft Graph, least privilege and clear operator control.
 
 [Quick start](#try-the-offline-demo) · [Screenshots](#see-it-in-action) · [Operating guide](docs/operations.md) · [Validation](VALIDATION.md) · [Changelog](CHANGELOG.md)
 
@@ -52,7 +52,7 @@ The walkthrough runs the actual CLI through a complete fictional lifecycle: insp
 
 ### Inspect roles and assignments
 
-Readable tables keep names, IDs and review status together. Filter with `roles --search`, `reviews --status` and `reviews --role`. Add `--json` to a read command for complete records suitable for scripts, or `--csv` for a spreadsheet. Colors appear only in an interactive terminal; `NO_COLOR` turns them off.
+Readable tables keep names, IDs and review status together. Filter with `roles --search`, `reviews --status` and `reviews --role`. Add `--json` to a read command for complete records suitable for scripts, or `--csv` for a spreadsheet. List commands also take `--sort COLUMN`, `--desc`, `--limit N`, `--wide` and `--out FILE`. Colors appear only in an interactive terminal; `NO_COLOR` turns them off.
 
 ![Actual offline CLI output showing role definitions, principal assignment IDs and an existing review with its schedule](docs/assets/inventory.png)
 
@@ -75,11 +75,30 @@ python app.py --demo details 33333333-3333-4333-8333-333333333333
 python app.py --demo decisions 33333333-3333-4333-8333-333333333333
 ```
 
+### Audit the setup and look ahead
+
+`audit` turns the same data into findings, most severe first, each with a next step: assigned roles nobody reviews, decisions left open after a review period ended, denied access that was never removed, reviewers who hold the role they review, default decisions that approve by silence. `--fail-on high` exits with status 2 for scheduled checks. `schedule` shows when reviews open next as a timeline, and `suggest` prints a ready dry-run `create` command for every unreviewed role.
+
+![Offline audit output with eight findings ranked by severity and a timeline of upcoming review instances](docs/assets/audit.png)
+
+```bash
+python app.py --demo audit --assignments --deep
+python app.py --demo schedule --days 180
+python app.py --demo suggest --assignments --reviewer 44444444-4444-4444-8444-444444444444
+```
+
+Track change over time with a saved baseline:
+
+```bash
+python app.py --demo snapshot --assignments --deep --out baseline.json
+python app.py --demo diff baseline.json --assignments --deep --fail-on-new high
+```
+
 ### Share a report
 
-`report` writes one self-contained HTML file for people who do not use the terminal: coverage tiles, roles ranked by exposure, and every review with its latest decisions. It has no scripts and makes no external requests, follows the reader's light or dark setting, and prints cleanly. It never replaces an existing file unless you add `--force`.
+`report` writes one self-contained HTML file for people who do not use the terminal: coverage tiles, audit findings, roles ranked by exposure, and every review with its latest decisions, expandable to each reviewer's justification. `--format md` (or a `.md` file name) writes the same report as Markdown for tickets and wikis; `--title` sets the heading and `--open` opens it in the browser. It has no scripts and makes no external requests, follows the reader's light or dark setting, and prints cleanly. It never replaces an existing file unless you add `--force`.
 
-![Generated HTML report with four summary tiles, a role table with coverage badges and a review table with decision progress bars](docs/assets/report.png)
+![Generated HTML report with summary tiles, ranked findings, a role table with coverage badges and assignment bars, and a review table with decision progress](docs/assets/report.png)
 
 ```bash
 python app.py --demo report --assignments --deep --out access-review-report.html
@@ -114,7 +133,7 @@ The tool reviews user assignments to Microsoft Entra directory roles. The [opera
 
 ## Tested across Linux and Windows
 
-**95 automated tests with 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks code quality, runtime dependency advisories and secrets.
+**107 automated tests with 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks code quality, runtime dependency advisories and secrets.
 
 The test suite exercises the review lifecycle against a local HTTP Graph simulator, including pagination, throttling, exact confirmation and failure handling. Live read-only checks additionally verified directory-role definitions and direct assignments. See the [test results](VALIDATION.md) and [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml).
 
@@ -122,7 +141,7 @@ The test suite exercises the review lifecycle against a local HTTP Graph simulat
 python -m pip install -r requirements-dev.txt
 python -m ruff check .
 python -m ruff format --check .
-python -m pytest --cov=app --cov=report --cov=entra_access_review --cov-fail-under=90
+python -m pytest --cov=app --cov=report --cov=audit --cov=schedule --cov=entra_access_review --cov-fail-under=90
 ```
 
 ## Project structure
@@ -130,7 +149,9 @@ python -m pytest --cov=app --cov=report --cov=entra_access_review --cov-fail-und
 ```text
 app.py                  CLI, readable output and change confirmation
 entra_access_review.py  Graph client, payloads, plans and offline fixture client
-report.py               HTML report, CSV export and tenant snapshot
+report.py               HTML and Markdown reports, CSV export and tenant snapshot
+audit.py                Findings and snapshot comparison
+schedule.py             Upcoming review instances and the timeline
 examples/               Fictional data and complete demo walkthrough
 tests/                  Unit, CLI and loopback HTTP integration tests
 docs/                   Operating guide and reproducible README visuals

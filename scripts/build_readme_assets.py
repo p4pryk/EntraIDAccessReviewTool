@@ -62,6 +62,8 @@ def run():
     gaps = capture("coverage", "--assignments")
     overview = capture("overview", "--assignments")
     decisions = capture("decisions", "33333333-3333-4333-8333-333333333333")
+    findings = capture("audit", "--assignments", "--deep")
+    timeline = capture("schedule", "--days", "180")
     capture("report", "--assignments", "--deep", "--force", "--out", str(ASSETS / "report.html"))
     reviews = capture("reviews")
     assignments = capture("assignments", "--role", ROLE)
@@ -83,7 +85,7 @@ def run():
         '<div class="hero"><div class="intro"><div class="tag">IDENTITY &amp; ACCESS GOVERNANCE</div>'
         "<h1>Inspect access.<br>Review scope.<br><em>Confirm changes.</em></h1>"
         "<p>A local Microsoft Graph CLI for deliberate<br>directory-role access reviews.</p>"
-        '<div class="pills"><span>Coverage gaps at a glance</span><span>Dry run by default</span><span>Offline demo</span></div>'
+        '<div class="pills"><span>Audit findings</span><span>HTML report</span><span>Dry run by default</span><span>Offline demo</span></div>'
         '<div class="small">Python 3.11–3.13 · Microsoft Graph v1.0</div></div>'
         + terminal(
             "python app.py --demo overview --assignments", overview, "Tenant overview / fictional data"
@@ -118,8 +120,20 @@ def run():
         + footer
     )
     page("coverage", "Find roles without an access review", cover, 900)
+    checks = (
+        '<div class="eyebrow">03 / AUDIT</div><h2>See what needs attention, and when.</h2>'
+        "<p>Findings ranked by severity, each with its next step. A timeline of the reviews ahead.</p>"
+        '<div class="stack">'
+        + terminal(
+            "python app.py --demo audit --assignments --deep", findings, "Findings / most severe first"
+        )
+        + terminal("python app.py --demo schedule --days 180", timeline, "Upcoming review instances")
+        + "</div>"
+        + footer
+    )
+    page("audit", "Audit findings and the review schedule", checks, 900)
     preview = (
-        '<div class="eyebrow">03 / PREVIEW</div><h2>Understand the change before it happens.</h2>'
+        '<div class="eyebrow">04 / PREVIEW</div><h2>Understand the change before it happens.</h2>'
         "<p>One role. Explicit reviewers. A tenant-bound confirmation phrase.</p>"
         '<div class="preview-grid"><div>'
         + terminal(
@@ -135,7 +149,7 @@ def run():
         + footer
     )
     page("change-preview", "Preview a scoped access review", preview, 900)
-    print("Generated 4 visual source pages and the demo HTML report from real offline CLI output.")
+    print("Generated 5 visual source pages and the demo HTML report from real offline CLI output.")
 
 
 if __name__ == "__main__":

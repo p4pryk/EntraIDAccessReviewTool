@@ -1,0 +1,251 @@
+"""Read-only findings: where the review setup leaves access unchecked.
+
+Every check works on a snapshot. Checks that need assignment counts or decision items
+are skipped when the snapshot was taken without them; nothing is guessed.
+"""
+
+from entra_access_review import ReviewError, guid
+
+SEVERITIES = ("high", "medium", "low")
+OPEN_STATES = ("InProgress", "NotStarted", "Initializing", "Starting")
+
+
+def finding(severity, code, title, subject, subject_id, detail, action):
+    return {
+        "severity": severity,
+        "code": code,
+        "title": title,
+        "subject": subject,
+        "subjectId": subject_id,
+        "detail": detail,
+        "action": action,
+    }
+
+
+def reviewer_ids(review):
+    """User UUIDs named directly as reviewers; group or manager queries are ignored."""
+    found = []
+    reviewers = review.get("reviewers")
+    for reviewer in reviewers if isinstance(reviewers, list) else []:
+        query = reviewer.get("query") if isinstance(reviewer, dict) else None
+        if isinstance(query, str) and query.lower().startswith("/users/"):
+            try:
+                found.append(guid(query.split("/")[2]))
+            except (ReviewError, IndexError):
+                continue
+    return found
+
+
+def is_live(review, today):
+    """A review that still produces instances: open now, or recurring without a past end."""
+    if str(review.get("status")) in OPEN_STATES:
+        return True
+    settings = review.get("settings")
+    recurrence = settings.get("recurrence") if isinstance(settings, dict) else None
+    if not isinstance(recurrence, dict) or not isinstance(recurrence.get("pattern"), dict):
+        return False
+    span = recurrence.get("range") if isinstance(recurrence.get("range"), dict) else {}
+    end = span.get("endDate")
+    return not (isinstance(end, str) and span.get("type") == "endDate" and end < today)
+
+
+def role_findings(row, today):
+    role = row["role"]
+    name, role_id = role.get("displayName", "Unnamed role"), role.get("id", "-")
+    count = row.get("assignments")
+    if not row["covered"]:
+        if count:
+            yield finding(
+                "high",
+                "unreviewed-assignments",
+                "Assigned role has no review",
+                name,
+                role_id,
+                f"{count} direct assignment(s) and no review definition names this role.",
+                "Preview a review with: create --role ROLE_ID --reviewer USER_UUID",
+            )
+        elif count is None:
+            yield finding(
+                "medium",
+                "unreviewed-role",
+                "Role has no review",
+                name,
+                role_id,
+                "No review definition names this role. Assignments were not counted.",
+                "Run again with --assignments to rank this gap, then preview a review.",
+            )
+        else:
+            yield finding(
+                "low",
+                "unreviewed-empty-role",
+                "Unassigned role has no review",
+                name,
+                role_id,
+                "No review definition names this role; it has no direct assignments now.",
+                "Review eligible assignments in Entra before deciding that no review is needed.",
+            )
+    elif not any(is_live(review, today) for review in row["reviews"]):
+        yield finding(
+            "medium",
+            "stale-coverage",
+            "Coverage is historical",
+            name,
+            role_id,
+            "Every review that names this role has finished and none will run again.",
+            "Preview a recurring review with: create --role ROLE_ID --frequency quarterly",
+        )
+
+
+def review_findings(review, principals, today):
+    name, review_id = review.get("displayName", "Unnamed review"), review.get("id", "-")
+    settings = review.get("settings") if isinstance(review.get("settings"), dict) else {}
+
+    def found(severity, code, title, detail, action):
+        return finding(severity, code, title, name, review_id, detail, action)
+
+    if settings.get("defaultDecisionEnabled"):
+        approves = str(settings.get("defaultDecision")) == "Approve"
+        yield found(
+            "high" if approves else "medium",
+            "default-decision",
+            "Unreviewed access is decided automatically",
+            "Items nobody reviews are "
+            + ("approved by default." if approves else "given a default decision."),
+            "Disable the default decision in Entra so that silence is not a decision.",
+        )
+    if settings.get("autoApplyDecisionsEnabled"):
+        yield found(
+            "low",
+            "auto-apply",
+            "Decisions are applied automatically",
+            "Denied access is removed without a second look when an instance ends.",
+            "Confirm that this is intended for this role.",
+        )
+    reviewers = review.get("reviewers")
+    users = reviewer_ids(review)
+    if isinstance(reviewers, list) and not reviewers:
+        yield found(
+            "medium",
+            "self-review",
+            "Principals review their own access",
+            "No reviewers are set, so each principal attests their own access.",
+            "Recreate the review with explicit, independent reviewers.",
+        )
+    elif isinstance(reviewers, list) and len(reviewers) == 1:
+        yield found(
+            "low",
+            "single-reviewer",
+            "One reviewer only",
+            "A single reviewer decides every item; absence blocks the whole review.",
+            "Recreate the review with a second reviewer (repeat --reviewer).",
+        )
+    conflicted = sorted(set(users) & set(principals or []))
+    if conflicted:
+        yield found(
+            "medium",
+            "reviewer-holds-role",
+            "Reviewer holds the role under review",
+            f"{len(conflicted)} reviewer(s) are directly assigned to the reviewed role: "
+            + ", ".join(conflicted[:3]),
+            "Add an independent reviewer so that nobody decides on their own access.",
+        )
+    instance = review.get("latestInstance")
+    if not isinstance(instance, dict):
+        return
+    counts = review.get("decisionCounts") or {}
+    pending, total = counts.get("NotReviewed", 0), sum(counts.values())
+    end = str(instance.get("endDateTime") or "")[:10]
+    if str(instance.get("status")) == "InProgress" and pending:
+        late = bool(end) and end < today
+        yield found(
+            "high" if late else "medium",
+            "overdue-decisions" if late else "pending-decisions",
+            "Review period ended with open decisions" if late else "Decisions still pending",
+            f"{pending} of {total} item(s) not reviewed; the instance "
+            + (f"ended {end}." if late else f"closes {end or 'on an unknown date'}."),
+            "Remind the reviewers: decisions REVIEW_ID --decision NotReviewed",
+        )
+    unapplied = review.get("deniedNotApplied", 0)
+    if unapplied and str(instance.get("status")) in ("Completed", "Applied"):
+        yield found(
+            "high",
+            "denied-not-applied",
+            "Denied access was not removed",
+            f"{unapplied} denied item(s) in the completed instance have not been applied.",
+            "Remove the assignments or apply the decisions in Entra; this tool never does.",
+        )
+
+
+def audit(data, today):
+    """All findings for a snapshot, most severe first. today is YYYY-MM-DD."""
+    findings = []
+    principals = {}
+    # Largest unreviewed roles first within a severity; the sort below is stable.
+    for row in sorted(data["coverage"], key=lambda row: -(row.get("assignments") or 0)):
+        findings.extend(role_findings(row, today))
+        for review in row["reviews"]:
+            principals.setdefault(review.get("id"), []).extend(row.get("principals") or [])
+    for review in data["reviews"]:
+        findings.extend(review_findings(review, principals.get(review.get("id")), today))
+    findings.sort(key=lambda item: SEVERITIES.index(item["severity"]))
+    return findings
+
+
+def worst(findings, threshold):
+    """True when a finding is at least as severe as threshold."""
+    limit = SEVERITIES.index(threshold)
+    return any(SEVERITIES.index(item["severity"]) <= limit for item in findings)
+
+
+def compare(old, new, old_findings, new_findings):
+    """What changed between two snapshots: coverage, review definitions and findings."""
+
+    def covered(data):
+        return {str(row["role"].get("id")): row for row in data.get("coverage", [])}
+
+    def named(mapping, keys, field):
+        return [{"id": key, "name": mapping[key][field].get("displayName", "-")} for key in sorted(keys)]
+
+    before, after = covered(old), covered(new)
+    both = before.keys() & after.keys()
+    old_reviews = {str(r.get("id")): r for r in old.get("reviews", [])}
+    new_reviews = {str(r.get("id")): r for r in new.get("reviews", [])}
+
+    def key(item):
+        return (item.get("code"), item.get("subjectId"))
+
+    old_keys, new_keys = {key(f) for f in old_findings}, {key(f) for f in new_findings}
+    return {
+        "coveredBefore": sum(bool(row.get("covered")) for row in before.values()),
+        "coveredAfter": sum(bool(row.get("covered")) for row in after.values()),
+        "rolesBefore": len(before),
+        "rolesAfter": len(after),
+        "rolesAdded": named(after, after.keys() - before.keys(), "role"),
+        "rolesRemoved": named(before, before.keys() - after.keys(), "role"),
+        "coverageGained": named(
+            after, {k for k in both if after[k].get("covered") and not before[k].get("covered")}, "role"
+        ),
+        "coverageLost": named(
+            after, {k for k in both if before[k].get("covered") and not after[k].get("covered")}, "role"
+        ),
+        "reviewsAdded": [
+            {"id": k, "name": new_reviews[k].get("displayName", "-")}
+            for k in sorted(new_reviews.keys() - old_reviews.keys())
+        ],
+        "reviewsRemoved": [
+            {"id": k, "name": old_reviews[k].get("displayName", "-")}
+            for k in sorted(old_reviews.keys() - new_reviews.keys())
+        ],
+        "statusChanged": [
+            {
+                "id": k,
+                "name": new_reviews[k].get("displayName", "-"),
+                "before": old_reviews[k].get("status"),
+                "after": new_reviews[k].get("status"),
+            }
+            for k in sorted(old_reviews.keys() & new_reviews.keys())
+            if old_reviews[k].get("status") != new_reviews[k].get("status")
+        ],
+        "findingsNew": [f for f in new_findings if key(f) not in old_keys],
+        "findingsResolved": [f for f in old_findings if key(f) not in new_keys],
+    }

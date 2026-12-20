@@ -40,7 +40,9 @@ def snapshot(client, *, assignments=False, deep=False):
     if assignments:
         for row in rows:
             try:
-                row["assignments"] = len(client.assignments(row["role"].get("id")))
+                found = client.assignments(row["role"].get("id"))
+                row["assignments"] = len(found)
+                row["principals"] = sorted({str(a.get("principalId")) for a in found if a.get("principalId")})
             except ReviewError:
                 row["assignments"] = None
     if deep:
@@ -49,7 +51,13 @@ def snapshot(client, *, assignments=False, deep=False):
                 instance = latest_instance(client.details(review.get("id"))["instances"])
                 review["latestInstance"] = instance
                 if instance:
-                    review["decisionCounts"] = tally(client.decisions(review["id"], instance.get("id")))
+                    items = client.decisions(review["id"], instance.get("id"))
+                    review["decisionCounts"] = tally(items)
+                    review["latestDecisions"] = items
+                    review["deniedNotApplied"] = sum(
+                        item.get("decision") == "Deny" and str(item.get("applyResult") or "New") == "New"
+                        for item in items
+                    )
             except ReviewError:
                 review["latestInstance"] = None
     return {"roles": roles, "reviews": reviews, "coverage": rows}
@@ -110,6 +118,14 @@ border-radius:50%;color:#fff;font-size:11px;line-height:1}
 .legend span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;
 margin-right:5px;background:var(--c)}
 .empty{padding:22px 16px;color:var(--muted)}
+.findings{list-style:none;margin:0;padding:0}
+.finding{display:grid;grid-template-columns:110px 1fr;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line)}
+.finding:last-child{border-bottom:0}
+.qty{display:inline-block;width:90px;height:8px;margin-right:10px;vertical-align:middle;text-align:left}
+.qty i{display:block;height:100%;min-width:2px;border-radius:0 4px 4px 0;background:var(--accent)}
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:10px}
+summary{padding:13px 16px;cursor:pointer}details[open] summary{border-bottom:1px solid var(--line)}
+details .card{border:0;border-radius:0 0 12px 12px}
 footer{margin-top:36px;font-size:13px;color:var(--muted);border-top:1px solid var(--line);padding-top:16px}
 footer li{margin:2px 0}
 @media print{body{background:#fff}.tile,.card{break-inside:avoid}main{padding:0}}
@@ -193,7 +209,76 @@ def role_name(roles, review):
     return None
 
 
-def html_report(data, *, tenant, generated, demo=False):
+SEVERITY_TONES = {"high": "crit", "medium": "warn", "low": "info"}
+
+
+def findings_block(findings):
+    if findings is None:
+        return ""
+    if not findings:
+        body = '<div class="card"><div class="empty">Nothing to report for the checks that ran.</div></div>'
+    else:
+        items = "".join(
+            '<li class="finding">'
+            f"<div>{badge(item['severity'].capitalize(), SEVERITY_TONES[item['severity']])}</div>"
+            f"<div><strong>{esc(item['title'])}</strong>"
+            f'<div class="sub">{esc(item["subject"])} <span class="id">{esc(item["subjectId"])}</span></div>'
+            f"<div>{esc(item['detail'])}</div>"
+            f'<div class="sub">Next: {esc(item["action"])}</div></div></li>'
+            for item in findings
+        )
+        body = f'<ul class="card findings">{items}</ul>'
+    return (
+        "<h2>What needs attention</h2>"
+        '<p class="note">Most severe first. Checks that need data this report was generated without '
+        "did not run.</p>" + body
+    )
+
+
+def decisions_block(reviews):
+    """One collapsible table per review; <details> needs no script."""
+    blocks = []
+    for review in reviews:
+        items = review.get("latestDecisions")
+        if not items:
+            continue
+
+        def person(item, key):
+            value = item.get(key) if isinstance(item.get(key), dict) else {}
+            return value.get("displayName") or value.get("id")
+
+        rows = []
+        for item in items:
+            decision = str(item.get("decision") or "NotReviewed")
+            decided = decision != "NotReviewed"
+            rows.append(
+                [
+                    f"<strong>{esc(person(item, 'principal'))}</strong>",
+                    badge(DECISION_LABELS.get(decision, decision), DECISION_TONES.get(decision, "idle")),
+                    esc(DECISION_LABELS.get(str(item.get("recommendation")), item.get("recommendation"))),
+                    esc(person(item, "reviewedBy") if decided else None),
+                    esc(item.get("justification")),
+                ]
+            )
+        headers = [("Principal", False), ("Decision", False), ("Recommended", False)]
+        headers += [("Reviewed by", False), ("Justification", False)]
+        instance = review.get("latestInstance") or {}
+        period = f"{str(instance.get('startDateTime'))[:10]} → {str(instance.get('endDateTime'))[:10]}"
+        blocks.append(
+            f"<details><summary><strong>{esc(review.get('displayName'))}</strong>"
+            f'<span class="sub"> · {esc(period)} · {len(items)} item(s)</span></summary>'
+            + table(headers, rows, "")
+            + "</details>"
+        )
+    if not blocks:
+        return ""
+    return (
+        "<h2>Decisions in the latest instances</h2>"
+        '<p class="note">Open a review to see who decided what, and why.</p>' + "".join(blocks)
+    )
+
+
+def html_report(data, *, tenant, generated, demo=False, findings=None, title=None):
     roles, reviews, rows = data["roles"], data["reviews"], data["coverage"]
     counted = any("assignments" in row for row in rows)
     deep = any("latestInstance" in review for review in reviews)
@@ -209,6 +294,10 @@ def html_report(data, *, tenant, generated, demo=False):
     if counted:
         exposed = sum(row.get("assignments") or 0 for row in rows if not row["covered"])
         tiles.append(tile("Unreviewed assignments", exposed, "Direct active assignments to uncovered roles"))
+    if findings is not None:
+        high = sum(item["severity"] == "high" for item in findings)
+        tiles.append(tile("Findings", len(findings), f"{high} high severity"))
+    most = max([row.get("assignments") or 0 for row in rows] or [0])
 
     def order(row):
         return (row["covered"], -(row.get("assignments") or 0), str(row["role"].get("displayName", "")))
@@ -227,7 +316,13 @@ def html_report(data, *, tenant, generated, demo=False):
             str(len(row["reviews"])),
         ]
         if counted:
-            cells.append(esc(row.get("assignments")))
+            count = row.get("assignments")
+            width = round(100 * count / most) if count and most else 0
+            cells.append(
+                f'<span class="qty"><i style="width:{width}%"></i></span>{esc(count)}'
+                if count is not None
+                else esc(None)
+            )
         cells.append(f'<span class="id">{esc(role.get("id"))}</span>')
         role_rows.append(cells)
 
@@ -268,11 +363,12 @@ def html_report(data, *, tenant, generated, demo=False):
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>Access review coverage report</title><style>{STYLE}</style></head><body><main>"
         '<header><div><div class="eyebrow">Entra ID access review</div>'
-        f"<h1>Role review coverage{marker}</h1>"
+        f"<h1>{esc(title or 'Role review coverage')}{marker}</h1>"
         '<div class="sub">Which directory roles are covered by an access review, and which are not.</div>'
         f'</div><div class="meta">Tenant <strong>{esc(tenant)}</strong><br>Generated {esc(generated)}</div>'
         f'</header><section class="tiles">{"".join(tiles)}</section>'
-        "<h2>Roles</h2>"
+        + findings_block(findings)
+        + "<h2>Roles</h2>"
         '<p class="note">Roles without a review come first'
         + (", most direct assignments first" if counted else "")
         + ".</p>"
@@ -280,6 +376,7 @@ def html_report(data, *, tenant, generated, demo=False):
         + "<h2>Review definitions</h2>"
         '<p class="note">Every access review definition in the tenant, including other scopes.</p>'
         + table(review_headers, review_rows, "No review definitions returned.")
+        + decisions_block(reviews)
         + "<footer><ul>"
         "<li>Coverage means a review definition names the role. It does not prove that the review is "
         "current, complete or that its decisions were applied.</li>"
@@ -289,3 +386,91 @@ def html_report(data, *, tenant, generated, demo=False):
         "<li>This file contains tenant data. Share it as you would any access record.</li>"
         "</ul></footer></main></body></html>\n"
     )
+
+
+def md(value):
+    """One table-safe Markdown cell: no line breaks, markup characters escaped."""
+    cell = " ".join(str("-" if value is None or value == "" else value).split())
+    cell = "".join(c for c in cell if c.isprintable())
+    for char in "\\`*_[]<>|#~":
+        cell = cell.replace(char, "\\" + char)
+    return cell
+
+
+def md_table(headers, rows, empty):
+    if not rows:
+        return f"_{empty}_\n"
+    lines = ["| " + " | ".join(headers) + " |", "|" + " --- |" * len(headers)]
+    lines += ["| " + " | ".join(md(cell) for cell in row) + " |" for row in rows]
+    return "\n".join(lines) + "\n"
+
+
+def markdown_report(data, *, tenant, generated, demo=False, findings=None, title=None):
+    """The same report for tickets, wikis and pull requests."""
+    roles, reviews, rows = data["roles"], data["reviews"], data["coverage"]
+    covered = sum(row["covered"] for row in rows)
+    counted = any("assignments" in row for row in rows)
+    percent = round(100 * covered / len(rows)) if rows else 0
+    parts = [
+        f"# {md(title or 'Role review coverage')}\n",
+        f"Tenant **{md(tenant)}** · generated {md(generated)}"
+        + (" · fictional demo data" if demo else "")
+        + "\n",
+        f"- **{percent}%** of roles have a review ({covered} of {len(rows)})",
+        f"- **{len(rows) - covered}** role(s) without a review",
+        f"- **{len(reviews)}** review definition(s)",
+    ]
+    if findings is not None:
+        high = sum(item["severity"] == "high" for item in findings)
+        parts.append(f"- **{len(findings)}** finding(s), {high} high severity")
+        parts.append("\n## What needs attention\n")
+        parts.append(
+            md_table(
+                ["Severity", "Finding", "Subject", "Detail", "Next"],
+                [[f["severity"], f["title"], f["subject"], f["detail"], f["action"]] for f in findings],
+                "Nothing to report for the checks that ran.",
+            )
+        )
+    headers = (
+        ["Role", "Type", "Coverage", "Reviews"] + (["Direct assignments"] if counted else []) + ["Role ID"]
+    )
+    role_rows = []
+    for row in sorted(rows, key=lambda r: (r["covered"], -(r.get("assignments") or 0))):
+        role = row["role"]
+        kind = {True: "Built-in", False: "Custom"}.get(role.get("isBuiltIn"))
+        cells = [
+            role.get("displayName"),
+            kind,
+            "Covered" if row["covered"] else "NO REVIEW",
+            len(row["reviews"]),
+        ]
+        cells += [row.get("assignments")] if counted else []
+        role_rows.append([*cells, role.get("id")])
+    parts += ["\n## Roles\n", md_table(headers, role_rows, "No role definitions returned.")]
+    review_rows = []
+    for review in reviews:
+        counts = review.get("decisionCounts")
+        progress = None
+        if counts:
+            progress = ", ".join(f"{DECISION_LABELS.get(k, k)} {n}" for k, n in counts.items() if n)
+        review_rows.append(
+            [
+                review.get("displayName"),
+                review.get("status"),
+                schedule_label(review),
+                role_name(roles, review) or "other scope",
+                progress,
+                review.get("id"),
+            ]
+        )
+    parts += [
+        "\n## Review definitions\n",
+        md_table(
+            ["Review", "Status", "Schedule", "Role", "Latest decisions", "Review ID"],
+            review_rows,
+            "No review definitions returned.",
+        ),
+        "\nCoverage means a review definition names the role. It does not prove that the review is "
+        "current, complete or that its decisions were applied. This file contains tenant data.",
+    ]
+    return "\n".join(parts) + "\n"

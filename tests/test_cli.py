@@ -17,7 +17,7 @@ def test_demo_dry_run_without_credentials(capsys):
     client = DemoClient()
     assert main(CREATE, client=client) == 0
     assert "DRY RUN: no change sent" in capsys.readouterr().out
-    assert len(client.reviews()) == 2
+    assert len(client.reviews()) == 3
 
 
 def test_main_flow(capsys):
@@ -28,9 +28,9 @@ def test_main_flow(capsys):
     assert main(["--demo", "details", REVIEW], client=client) == 0
     plan = create_plan(client, "DEMO — fictional tenant", ROLE, [REVIEWER], "once", "2026-10-17", "all")
     assert main(CREATE + ["--apply"], client=client, input_fn=lambda _: confirmation(plan)) == 0
-    assert len(client.reviews()) == 3
+    assert len(client.reviews()) == 4
     assert main(["--demo", "delete", REVIEW], client=client) == 0
-    assert len(client.reviews()) == 3
+    assert len(client.reviews()) == 4
     assert "simulated change" in capsys.readouterr().out
 
 
@@ -38,7 +38,7 @@ def test_main_flow(capsys):
 def test_confirmation_refuses_wrong_input(answer, capsys):
     client = DemoClient()
     assert main(CREATE + ["--apply"], client=client, input_fn=lambda _: answer) == 1
-    assert len(client.reviews()) == 2
+    assert len(client.reviews()) == 3
     assert "Confirmation did not match" in capsys.readouterr().err
 
 
@@ -82,14 +82,14 @@ def test_full_demo_walkthrough_has_no_network(capsys):
 
     runpy.run_path(str(Path(__file__).resolve().parents[1] / "examples" / "demo.py"), run_name="__main__")
     output = capsys.readouterr().out
-    assert "Demo complete: two fictional reviews remain" in output
+    assert "Demo complete: three fictional reviews remain" in output
     assert output.count("DEMO: simulated change") == 2
 
 
 def test_delete_wrong_confirmation(capsys):
     client = DemoClient()
     assert main(["--demo", "delete", REVIEW, "--apply"], client=client, input_fn=lambda _: "yes") == 1
-    assert len(client.reviews()) == 2
+    assert len(client.reviews()) == 3
 
 
 @pytest.mark.parametrize(
@@ -148,7 +148,7 @@ def test_inventory_filters(capsys):
     assert [r["id"] for r in json.loads(capsys.readouterr().out)] == [PRIVILEGED]
     assert main(["--demo", "reviews", "--status", "inprogress", "--role", PRIVILEGED]) == 0
     assert "Quarterly" in capsys.readouterr().out
-    assert main(["--demo", "reviews", "--status", "NotStarted"]) == 0
+    assert main(["--demo", "reviews", "--status", "Applied"]) == 0
     assert "No results." in capsys.readouterr().out
     assert main(["--demo", "reviews", "--role", ROLE, "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == []
@@ -202,9 +202,9 @@ def test_overview_summarises_gaps_and_ranks_by_assignments(capsys, monkeypatch):
     assert main(["--demo", "overview", "--assignments"]) == 0
     output = capsys.readouterr().out
     assert "50%  2 of 4 role(s) have a review" in output
-    assert "3 built-in / 1 custom" in output and "1 InProgress, 1 Completed" in output
+    assert "3 built-in / 1 custom" in output and "1 InProgress, 1 Completed, 1 NotStarted" in output
     assert output.index("Demo Helpdesk Administrator") < output.index("Demo Security Reader")
-    assert "Next: python app.py --demo create" in output
+    assert "Next: python app.py --demo suggest" in output
     assert main(["--demo", "overview", "--json"]) == 0
     assert set(json.loads(capsys.readouterr().out)) == {"roles", "reviews", "coverage"}
     client = DemoClient()

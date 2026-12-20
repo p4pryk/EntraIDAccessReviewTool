@@ -6,7 +6,7 @@ Validated on 2026-10-17 for `p4pryk/EntraIDAccessReviewTool`.
 
 | Environment | Python | Result |
 | --- | --- | --- |
-| Local Linux, current suite with `overview`, `decisions`, `report` and CSV | 3.13 | 95 tests passed, 99.36% statement coverage |
+| Local Linux, current suite with `audit`, `schedule`, `snapshot` and `diff` | 3.13 | 107 tests passed, 99% statement coverage |
 | GitHub Actions / Linux, commit `0f006b2` | 3.11, 3.12, 3.13 | 94 tests passed per version |
 | GitHub Actions / Linux, commit `97cf86c` | 3.11, 3.12, 3.13 | 82 tests passed per version |
 | GitHub Actions / Windows, commit `0f006b2` | 3.11, 3.12, 3.13 | 94 tests passed per version |

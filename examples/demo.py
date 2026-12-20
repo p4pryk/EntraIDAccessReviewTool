@@ -42,7 +42,7 @@ def run():
     plan = delete_plan(client, "DEMO — fictional tenant", review_id)
     command(["delete", review_id, "--apply"], confirmation(plan))
     command(["reviews"])
-    print("\nDemo complete: two fictional reviews remain. No network or tenant changes.")
+    print("\nDemo complete: three fictional reviews remain. No network or tenant changes.")
 
 
 if __name__ == "__main__":

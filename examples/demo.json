@@ -87,6 +87,44 @@
           }
         }
       }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333335",
+      "displayName": "Demo admins group monthly review",
+      "status": "NotStarted",
+      "scope": {
+        "@odata.type": "#microsoft.graph.accessReviewQueryScope",
+        "query": "/groups/dddddddd-0000-4000-8000-dddddddddddd/transitiveMembers",
+        "queryType": "MicrosoftGraph"
+      },
+      "reviewers": [
+        {
+          "query": "/users/44444444-4444-4444-8444-444444444444",
+          "queryType": "MicrosoftGraph"
+        },
+        {
+          "query": "/users/55555555-5555-4555-8555-555555555555",
+          "queryType": "MicrosoftGraph"
+        }
+      ],
+      "settings": {
+        "defaultDecisionEnabled": true,
+        "defaultDecision": "Approve",
+        "autoApplyDecisionsEnabled": false,
+        "mailNotificationsEnabled": true,
+        "instanceDurationInDays": 5,
+        "recurrence": {
+          "pattern": {
+            "type": "absoluteMonthly",
+            "interval": 1,
+            "dayOfMonth": 1
+          },
+          "range": {
+            "type": "noEnd",
+            "startDate": "2026-11-01"
+          }
+        }
+      }
     }
   ],
   "instances": {
