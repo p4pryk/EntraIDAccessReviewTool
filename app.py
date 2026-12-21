@@ -9,12 +9,15 @@ from pathlib import Path
 from datetime import date, datetime, timezone
 
 from entra_access_review import (
+    AUTH_MODES,
+    CLOUDS,
     ROLES,
     DemoClient,
     GraphClient,
     ReviewError,
     __version__,
     apply_plan,
+    cloud_endpoints,
     confirmation,
     create_plan,
     delete_plan,
@@ -50,6 +53,18 @@ def parser():
     )
     root.add_argument("--demo", action="store_true", help="Fictional data; no login or network")
     root.add_argument("--version", action="version", version=f"entra-access-review {__version__}")
+    root.add_argument(
+        "--cloud",
+        choices=tuple(CLOUDS),
+        default=None,
+        help="Entra cloud environment (default: AZURE_CLOUD or global)",
+    )
+    root.add_argument(
+        "--auth",
+        choices=AUTH_MODES,
+        default=None,
+        help="Authentication mode: auto, secret, oidc, certificate, or device-code",
+    )
     root.add_argument(
         "--color",
         choices=("auto", "always", "never"),
@@ -1160,17 +1175,36 @@ def main(argv=None, *, client=None, input_fn=input):
             )
         else:
             tenant = env_guid("AZURE_TENANT_ID")
+        cloud = (args.cloud or os.environ.get("AZURE_CLOUD") or "global").strip().lower()
+        auth = (args.auth or os.environ.get("AZURE_AUTH") or "auto").strip().lower()
+        _, graph_origin = cloud_endpoints(cloud)
+        if auth not in AUTH_MODES:
+            raise ReviewError(f"Unsupported auth mode '{auth}'. Choose one of: {', '.join(AUTH_MODES)}.")
         precheck(args)
         if client is None and not offline:
-            client = DemoClient() if args.demo else GraphClient(get_token())
+            if args.demo:
+                client = DemoClient()
+            else:
+                scopes = None
+                if auth == "device-code":
+                    need_write = args.command in ("create", "delete", "update", "remind", "stop") and getattr(
+                        args, "apply", False
+                    )
+                    review_scope = "AccessReview.ReadWrite.All" if need_write else "AccessReview.Read.All"
+                    scopes = f"{graph_origin}/RoleManagement.Read.Directory {graph_origin}/{review_scope}"
+                client = GraphClient(
+                    get_token(cloud=cloud, auth=auth, scopes=scopes),
+                    cloud=cloud,
+                )
         args.json = getattr(args, "json", False)
         quiet = machine(args)
         color = use_color(sys.stdout, args.color)
         if not quiet:
+            live_label = "LIVE / " if cloud == "global" else f"LIVE ({cloud.upper()}) / "
             mode = (
                 paint("DEMO / NO NETWORK", "green", color)
                 if args.demo
-                else ("" if offline else "LIVE / ") + tenant
+                else ("" if offline else live_label) + tenant
             )
             print(paint("ENTRA ID ACCESS REVIEW", "bold", color) + " | " + mode)
             print()

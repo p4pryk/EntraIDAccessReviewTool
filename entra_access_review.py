@@ -1,28 +1,49 @@
 """Small Microsoft Graph client and explicit, conservative review plans."""
 
+import base64
 import copy
 import hashlib
 import json
 import os
+import re
+import sys
 import time
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import requests
 
 __version__ = "1.4.0"
-GRAPH = "https://graph.microsoft.com/v1.0"
+CLOUDS = {
+    "global": ("https://login.microsoftonline.com", "https://graph.microsoft.com"),
+    "usgov": ("https://login.microsoftonline.us", "https://graph.microsoft.us"),
+    "china": ("https://login.chinacloudapi.cn", "https://microsoftgraph.chinacloudapi.cn"),
+}
+AUTH_MODES = ("auto", "secret", "oidc", "certificate", "device-code")
+GRAPH = CLOUDS["global"][1] + "/v1.0"
 DEFINITIONS = "/identityGovernance/accessReviews/definitions"
 ROLES = "/roleManagement/directory/roleDefinitions"
 ASSIGNMENTS = "/roleManagement/directory/roleAssignments"
 ELIGIBLE = "/roleManagement/directory/roleEligibilityScheduleInstances"
 TIMEOUT = (5, 30)
+JWT_BEARER = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 
 
 class ReviewError(Exception):
     """Safe to display: never contains remote bodies, credentials or URLs."""
+
+
+def cloud_endpoints(cloud="global"):
+    """Return (authority_origin, graph_origin) for a supported Entra cloud."""
+    name = (cloud or "global").strip().lower()
+    if name not in CLOUDS:
+        choices = ", ".join(CLOUDS)
+        raise ReviewError(f"Unsupported cloud '{cloud}'. Choose one of: {choices}.")
+    return CLOUDS[name]
 
 
 def guid(value):
@@ -40,34 +61,307 @@ def env_guid(name):
         raise ReviewError(f"Set {name} to a UUID in the process environment.") from None
 
 
-def get_token():
-    """Use process environment only; do not save credentials or token responses."""
-    tenant = env_guid("AZURE_TENANT_ID")
-    client = env_guid("AZURE_CLIENT_ID")
-    secret = os.environ.get("AZURE_CLIENT_SECRET", "")
-    if not secret.strip():
-        raise ReviewError("Set AZURE_CLIENT_SECRET in the process environment.")
+def _b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _parse_token_response(response):
+    if response.status_code != 200:
+        raise ReviewError("Authentication failed. Check credentials and admin consent.")
+    body = response.json()
+    if not isinstance(body, dict):
+        raise ReviewError("Authentication returned an invalid response.")
+    token = body.get("access_token")
+    if not isinstance(token, str) or not token.strip() or any(c.isspace() for c in token):
+        raise ReviewError("Authentication returned an invalid token.")
+    return token
+
+
+def _fetch_oidc_assertion():
+    """Obtain an OIDC federated token from env, file, or GitHub Actions OIDC endpoint."""
+    direct = os.environ.get("AZURE_FEDERATED_TOKEN", "").strip()
+    if direct:
+        return direct
+    token_file = os.environ.get("AZURE_FEDERATED_TOKEN_FILE", "").strip()
+    if token_file:
+        try:
+            path = Path(token_file)
+            if path.stat().st_size > 65_536:
+                raise ReviewError("AZURE_FEDERATED_TOKEN_FILE is unexpectedly large.")
+            value = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            raise ReviewError("Could not read AZURE_FEDERATED_TOKEN_FILE.") from None
+        if not value:
+            raise ReviewError("AZURE_FEDERATED_TOKEN_FILE is empty.")
+        return value
+    req_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
+    req_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
+    if req_url and req_token:
+        parts = urlsplit(req_url)
+        if parts.scheme != "https" or not parts.netloc:
+            raise ReviewError("ACTIONS_ID_TOKEN_REQUEST_URL must be an HTTPS URL.")
+        sep = "&" if parts.query else "?"
+        url = f"{req_url}{sep}audience=api://AzureADTokenExchange"
+        try:
+            reply = requests.get(
+                url,
+                headers={"Authorization": f"Bearer {req_token}"},
+                timeout=TIMEOUT,
+                allow_redirects=False,
+            )
+            if reply.status_code != 200:
+                raise ReviewError("OIDC token request failed.")
+            body = reply.json()
+            value = body.get("value") if isinstance(body, dict) else None
+            if not isinstance(value, str) or not value.strip():
+                raise ReviewError("OIDC token endpoint returned an invalid response.")
+            return value.strip()
+        except (requests.RequestException, ValueError):
+            raise ReviewError("OIDC token endpoint unavailable or response invalid.") from None
+    raise ReviewError(
+        "Set AZURE_FEDERATED_TOKEN, AZURE_FEDERATED_TOKEN_FILE, or GitHub Actions OIDC variables."
+    )
+
+
+def _cert_thumbprints(pem_text):
+    """Return (x5t_sha1_b64url, x5t_s256_b64url) from a PEM certificate block or env thumbprint."""
+    match = re.search(
+        r"-----BEGIN CERTIFICATE-----\s+(.*?)\s+-----END CERTIFICATE-----",
+        pem_text,
+        re.DOTALL,
+    )
+    if match:
+        try:
+            der = base64.b64decode(re.sub(r"\s+", "", match.group(1)), validate=True)
+        except ValueError:
+            raise ReviewError("Certificate block in AZURE_CLIENT_CERTIFICATE_PATH is invalid.") from None
+        return _b64url(hashlib.sha1(der).digest()), _b64url(hashlib.sha256(der).digest())  # noqa: S324 - RFC 7515 x5t
+    thumb = os.environ.get("AZURE_CLIENT_CERTIFICATE_THUMBPRINT", "").strip().replace(":", "")
+    if thumb:
+        try:
+            raw = bytes.fromhex(thumb)
+        except ValueError:
+            raise ReviewError("AZURE_CLIENT_CERTIFICATE_THUMBPRINT must be a hex digest.") from None
+        if len(raw) == 20:
+            return _b64url(raw), None
+        if len(raw) == 32:
+            return None, _b64url(raw)
+        raise ReviewError("AZURE_CLIENT_CERTIFICATE_THUMBPRINT must be a SHA-1 (40 hex) or SHA-256 (64 hex).")
+    raise ReviewError(
+        "Include a CERTIFICATE block in AZURE_CLIENT_CERTIFICATE_PATH or set AZURE_CLIENT_CERTIFICATE_THUMBPRINT."
+    )
+
+
+def _sign_rs256(pem_bytes, signing_input, password=None):  # pragma: no cover - optional cryptography dep
     try:
-        response = requests.post(
-            f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
-            data={
-                "client_id": client,
-                "client_secret": secret,
-                "scope": "https://graph.microsoft.com/.default",
-                "grant_type": "client_credentials",
-            },
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+    except ImportError:
+        raise ReviewError(
+            "Certificate authentication requires the optional 'cryptography' package: pip install cryptography."
+        ) from None
+    try:
+        key = serialization.load_pem_private_key(
+            pem_bytes, password=password.encode("utf-8") if password else None
+        )
+        return key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
+    except Exception:
+        raise ReviewError("Could not sign client assertion with AZURE_CLIENT_CERTIFICATE_PATH.") from None
+
+
+def build_client_assertion(token_url, client_id, cert_path, *, now=None, signer=None, password=None):
+    """Build an RS256 client assertion JWT for Entra certificate authentication."""
+    try:
+        path = Path(cert_path)
+        if path.stat().st_size > 262_144:
+            raise ReviewError("AZURE_CLIENT_CERTIFICATE_PATH is unexpectedly large.")
+        pem_bytes = path.read_bytes()
+    except OSError:
+        raise ReviewError("Could not read AZURE_CLIENT_CERTIFICATE_PATH.") from None
+    try:
+        pem_text = pem_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ReviewError("AZURE_CLIENT_CERTIFICATE_PATH must be a UTF-8 PEM file.") from None
+    x5t, x5t_s256 = _cert_thumbprints(pem_text)
+    header = {"alg": "RS256", "typ": "JWT"}
+    if x5t:
+        header["x5t"] = x5t
+    if x5t_s256:
+        header["x5t#S256"] = x5t_s256
+    issued = int(time.time() if now is None else now)
+    claims = {
+        "aud": token_url,
+        "iss": client_id,
+        "sub": client_id,
+        "jti": str(uuid4()),
+        "nbf": issued,
+        "exp": issued + 300,
+    }
+    signing_input = (
+        f"{_b64url(json.dumps(header, separators=(',', ':')).encode())}."
+        f"{_b64url(json.dumps(claims, separators=(',', ':')).encode())}"
+    )
+    signature = (signer or _sign_rs256)(pem_bytes, signing_input.encode("ascii"), password)
+    return f"{signing_input}.{_b64url(signature)}"
+
+
+def _device_code_token(
+    authority,
+    graph_origin,
+    tenant,
+    client,
+    *,
+    scopes=None,
+    sleep=time.sleep,
+    monotonic=time.monotonic,
+    notify=None,
+):
+    """Interactive OAuth 2.0 device authorization grant; prints instructions to stderr."""
+    scope = (
+        scopes
+        or os.environ.get("AZURE_SCOPES", "").strip()
+        or f"{graph_origin}/RoleManagement.Read.Directory {graph_origin}/AccessReview.Read.All"
+    )
+    try:
+        start = requests.post(
+            f"{authority}/{tenant}/oauth2/v2.0/devicecode",
+            data={"client_id": client, "scope": scope},
             timeout=TIMEOUT,
             allow_redirects=False,
         )
-        if response.status_code != 200:
-            raise ReviewError("Authentication failed. Check credentials and admin consent.")
-        body = response.json()
+        if start.status_code != 200:
+            raise ReviewError("Device-code sign-in could not start. Check AZURE_CLIENT_ID and tenant.")
+        body = start.json()
         if not isinstance(body, dict):
-            raise ReviewError("Authentication returned an invalid response.")
-        token = body.get("access_token")
-        if not isinstance(token, str) or not token.strip() or any(c.isspace() for c in token):
-            raise ReviewError("Authentication returned an invalid token.")
-        return token
+            raise ValueError
+        device_code = body.get("device_code")
+        user_code = body.get("user_code")
+        verify_url = body.get("verification_uri") or body.get("verification_url")
+        if not all(isinstance(v, str) and v.strip() for v in (device_code, user_code, verify_url)):
+            raise ValueError
+        interval = body.get("interval", 5)
+        interval = (
+            interval if isinstance(interval, int) and not isinstance(interval, bool) and interval > 0 else 5
+        )
+        expires_in = body.get("expires_in", 900)
+        expires_in = (
+            min(expires_in, 900)
+            if isinstance(expires_in, int) and not isinstance(expires_in, bool) and expires_in > 0
+            else 900
+        )
+    except (requests.RequestException, ValueError):
+        raise ReviewError("Device-code sign-in unavailable or response invalid.") from None
+    safe_url = "".join(c for c in verify_url if c.isprintable() and not c.isspace())
+    safe_code = "".join(c for c in user_code if c.isprintable() and not c.isspace())
+    notice = f"Sign in at {safe_url} and enter code: {safe_code}"
+    if notify:
+        notify(notice)
+    else:
+        print(notice, file=sys.stderr, flush=True)
+    deadline = monotonic() + expires_in
+    token_url = f"{authority}/{tenant}/oauth2/v2.0/token"
+    while monotonic() < deadline:
+        sleep(interval)
+        try:
+            reply = requests.post(
+                token_url,
+                data={"grant_type": DEVICE_GRANT, "client_id": client, "device_code": device_code},
+                timeout=TIMEOUT,
+                allow_redirects=False,
+            )
+            payload = reply.json()
+        except (requests.RequestException, ValueError):
+            raise ReviewError("Device-code polling unavailable or response invalid.") from None
+        if reply.status_code == 200:
+            return _parse_token_response(reply)
+        err = payload.get("error") if isinstance(payload, dict) else None
+        if err == "authorization_pending":
+            continue
+        if err == "slow_down":
+            interval += 5
+            continue
+        if err == "expired_token":
+            raise ReviewError("Device-code sign-in expired before completion.")
+        if err in ("authorization_declined", "access_denied"):
+            raise ReviewError("Device-code sign-in was declined.")
+        raise ReviewError("Device-code authentication failed.")
+    raise ReviewError("Device-code sign-in timed out.")
+
+
+def get_token(
+    *,
+    cloud="global",
+    auth="auto",
+    scopes=None,
+    signer=None,
+    sleep=time.sleep,
+    monotonic=time.monotonic,
+    notify=None,
+):
+    """Acquire a Graph access token from process environment (secret, OIDC, certificate, or device code)."""
+    mode = (auth or "auto").strip().lower()
+    if mode not in AUTH_MODES:
+        raise ReviewError(f"Unsupported auth mode '{auth}'. Choose one of: {', '.join(AUTH_MODES)}.")
+    authority, graph_origin = cloud_endpoints(cloud)
+    tenant = env_guid("AZURE_TENANT_ID")
+    client = env_guid("AZURE_CLIENT_ID")
+    if mode == "auto":
+        if os.environ.get("AZURE_CLIENT_SECRET", "").strip():
+            mode = "secret"
+        elif any(
+            os.environ.get(var, "").strip()
+            for var in ("AZURE_FEDERATED_TOKEN", "AZURE_FEDERATED_TOKEN_FILE", "ACTIONS_ID_TOKEN_REQUEST_URL")
+        ):
+            mode = "oidc"
+        elif os.environ.get("AZURE_CLIENT_CERTIFICATE_PATH", "").strip():
+            mode = "certificate"
+        else:
+            raise ReviewError(
+                "Set AZURE_CLIENT_SECRET in the process environment "
+                "(or configure OIDC/certificate env vars, or use --auth device-code)."
+            )
+    if mode == "device-code":
+        return _device_code_token(
+            authority,
+            graph_origin,
+            tenant,
+            client,
+            scopes=scopes,
+            sleep=sleep,
+            monotonic=monotonic,
+            notify=notify,
+        )
+    token_url = f"{authority}/{tenant}/oauth2/v2.0/token"
+    form = {
+        "client_id": client,
+        "scope": f"{graph_origin}/.default",
+        "grant_type": "client_credentials",
+    }
+    if mode == "secret":
+        secret = os.environ.get("AZURE_CLIENT_SECRET", "")
+        if not secret.strip():
+            raise ReviewError("Set AZURE_CLIENT_SECRET in the process environment.")
+        form["client_secret"] = secret
+    elif mode == "oidc":
+        form["client_assertion_type"] = JWT_BEARER
+        form["client_assertion"] = _fetch_oidc_assertion()
+    elif mode == "certificate":
+        cert_path = os.environ.get("AZURE_CLIENT_CERTIFICATE_PATH", "").strip()
+        if not cert_path:
+            raise ReviewError("Set AZURE_CLIENT_CERTIFICATE_PATH in the process environment.")
+        password = os.environ.get("AZURE_CLIENT_CERTIFICATE_PASSWORD") or None
+        form["client_assertion_type"] = JWT_BEARER
+        form["client_assertion"] = build_client_assertion(
+            token_url, client, cert_path, signer=signer, password=password
+        )
+    try:
+        response = requests.post(
+            token_url,
+            data=form,
+            timeout=TIMEOUT,
+            allow_redirects=False,
+        )
+        return _parse_token_response(response)
     except (requests.RequestException, ValueError):
         raise ReviewError("Authentication unavailable or response invalid.") from None
 
@@ -89,13 +383,20 @@ def retry_delay(value, attempt):
 
 
 class GraphClient:
-    def __init__(self, token, *, session=None, sleep=time.sleep):
+    _graph = GRAPH
+    _graph_host = urlsplit(CLOUDS["global"][1]).netloc
+
+    def __init__(self, token, *, session=None, sleep=time.sleep, cloud="global"):
         self._token = token
         self._session = session or requests.Session()
         self._sleep = sleep
+        self._cloud = (cloud or "global").strip().lower()
+        _, graph_origin = cloud_endpoints(self._cloud)
+        self._graph = graph_origin + "/v1.0"
+        self._graph_host = urlsplit(graph_origin).netloc
 
     def _url(self, path):
-        url = path if path.startswith("https://") else GRAPH + path
+        url = path if path.startswith("https://") else self._graph + path
         try:
             parts = urlsplit(url)
         except ValueError:
@@ -104,7 +405,7 @@ class GraphClient:
         # API version, encoded path or fragment; never follow HTTP redirects.
         if (
             parts.scheme != "https"
-            or parts.netloc != "graph.microsoft.com"
+            or parts.netloc != self._graph_host
             or not parts.path.startswith("/v1.0/")
             or parts.fragment
             or "%" in parts.path

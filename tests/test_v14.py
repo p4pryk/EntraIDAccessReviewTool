@@ -149,3 +149,274 @@ def test_graph_client_eligible_and_instances_urls():
     assert urls[3].endswith(f"{DEFINITIONS}/{REVIEW}/instances")
     with pytest.raises(ReviewError):
         client.eligible_assignments("bad-uuid")
+
+
+def test_sovereign_clouds_and_origin_isolation(monkeypatch):
+    from entra_access_review import CLOUDS, cloud_endpoints, get_token
+
+    for name, (auth_host, graph_host) in CLOUDS.items():
+        assert cloud_endpoints(name) == (auth_host, graph_host)
+        session = Mock()
+        session.request.return_value = response(body={"value": []})
+        client = GraphClient("tok", session=session, sleep=Mock(), cloud=name)
+        assert client.roles() == []
+        assert (
+            session.request.call_args.args[1] == f"{graph_host}/v1.0/roleManagement/directory/roleDefinitions"
+        )
+        # Cross-cloud pagination link is rejected.
+        other = "usgov" if name == "global" else "global"
+        session.request.return_value = response(
+            body={
+                "value": [],
+                "@odata.nextLink": f"{CLOUDS[other][1]}/v1.0/roleManagement/directory/roleDefinitions",
+            }
+        )
+        with pytest.raises(ReviewError, match="unsafe"):
+            client.roles()
+    with pytest.raises(ReviewError, match="Unsupported cloud"):
+        cloud_endpoints("mars")
+
+    monkeypatch.setenv("AZURE_TENANT_ID", ROLE)
+    monkeypatch.setenv("AZURE_CLIENT_ID", REVIEWER)
+    monkeypatch.setenv("AZURE_CLIENT_SECRET", "fixture-secret")
+    post = Mock(return_value=response(body={"access_token": "gov-token"}))
+    monkeypatch.setattr("entra_access_review.requests.post", post)
+    assert get_token(cloud="usgov") == "gov-token"
+    assert post.call_args.args[0].startswith("https://login.microsoftonline.us/")
+    assert post.call_args.kwargs["data"]["scope"] == "https://graph.microsoft.us/.default"
+
+
+def test_oidc_authentication_sources(monkeypatch, tmp_path):
+    import requests as req
+
+    from entra_access_review import JWT_BEARER, get_token
+
+    monkeypatch.setenv("AZURE_TENANT_ID", ROLE)
+    monkeypatch.setenv("AZURE_CLIENT_ID", REVIEWER)
+    monkeypatch.delenv("AZURE_CLIENT_SECRET", raising=False)
+    for var in (
+        "AZURE_FEDERATED_TOKEN",
+        "AZURE_FEDERATED_TOKEN_FILE",
+        "ACTIONS_ID_TOKEN_REQUEST_URL",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "AZURE_CLIENT_CERTIFICATE_PATH",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    # 1. Direct env token (auto picks oidc)
+    monkeypatch.setenv("AZURE_FEDERATED_TOKEN", "oidc.jwt.token")
+    post = Mock(return_value=response(body={"access_token": "tok1"}))
+    monkeypatch.setattr(req, "post", post)
+    assert get_token() == "tok1"
+    assert post.call_args.kwargs["data"]["client_assertion_type"] == JWT_BEARER
+    assert post.call_args.kwargs["data"]["client_assertion"] == "oidc.jwt.token"
+
+    # 2. Token file
+    monkeypatch.delenv("AZURE_FEDERATED_TOKEN")
+    tf = tmp_path / "fed.jwt"
+    tf.write_text("file.jwt.token\n", encoding="utf-8")
+    monkeypatch.setenv("AZURE_FEDERATED_TOKEN_FILE", str(tf))
+    assert get_token(auth="oidc") == "tok1"
+    assert post.call_args.kwargs["data"]["client_assertion"] == "file.jwt.token"
+
+    tf.write_text("", encoding="utf-8")
+    with pytest.raises(ReviewError, match="empty"):
+        get_token(auth="oidc")
+    tf.write_bytes(b"a" * 70_000)
+    with pytest.raises(ReviewError, match="large"):
+        get_token(auth="oidc")
+    monkeypatch.setenv("AZURE_FEDERATED_TOKEN_FILE", str(tmp_path / "missing.jwt"))
+    with pytest.raises(ReviewError, match="Could not read"):
+        get_token(auth="oidc")
+
+    # 3. GitHub Actions OIDC endpoint
+    monkeypatch.delenv("AZURE_FEDERATED_TOKEN_FILE")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://token.actions.example/id?x=1")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "gh-bearer")
+    get = Mock(return_value=response(body={"value": "gh.oidc.jwt"}))
+    monkeypatch.setattr(req, "get", get)
+    assert get_token(auth="oidc") == "tok1"
+    assert "audience=api://AzureADTokenExchange" in get.call_args.args[0]
+    assert post.call_args.kwargs["data"]["client_assertion"] == "gh.oidc.jwt"
+
+    # Reject non-HTTPS OIDC URL & bad responses
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "http://insecure.example/id")
+    with pytest.raises(ReviewError, match="HTTPS"):
+        get_token(auth="oidc")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://token.actions.example/id")
+    monkeypatch.setattr(req, "get", Mock(return_value=response(500)))
+    with pytest.raises(ReviewError, match="failed"):
+        get_token(auth="oidc")
+    monkeypatch.setattr(req, "get", Mock(return_value=response(body={"value": ""})))
+    with pytest.raises(ReviewError, match="invalid"):
+        get_token(auth="oidc")
+    monkeypatch.setattr(req, "get", Mock(side_effect=req.Timeout("boom")))
+    with pytest.raises(ReviewError, match="unavailable"):
+        get_token(auth="oidc")
+    monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_URL")
+    monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+    with pytest.raises(ReviewError, match="AZURE_FEDERATED_TOKEN"):
+        get_token(auth="oidc")
+
+
+def test_certificate_authentication_assertion_and_errors(monkeypatch, tmp_path):
+    import base64
+
+    import requests as req
+
+    from entra_access_review import build_client_assertion, get_token
+
+    monkeypatch.setenv("AZURE_TENANT_ID", ROLE)
+    monkeypatch.setenv("AZURE_CLIENT_ID", REVIEWER)
+    monkeypatch.delenv("AZURE_CLIENT_SECRET", raising=False)
+    for var in ("AZURE_FEDERATED_TOKEN", "AZURE_FEDERATED_TOKEN_FILE", "ACTIONS_ID_TOKEN_REQUEST_URL"):
+        monkeypatch.delenv(var, raising=False)
+
+    fake_der = b"fake-certificate-der-bytes"
+    pem = tmp_path / "app.pem"
+    pem.write_text(
+        "-----BEGIN CERTIFICATE-----\n"
+        + base64.b64encode(fake_der).decode()
+        + "\n-----END CERTIFICATE-----\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AZURE_CLIENT_CERTIFICATE_PATH", str(pem))
+    post = Mock(return_value=response(body={"access_token": "cert-token"}))
+    monkeypatch.setattr(req, "post", post)
+    signer = Mock(return_value=b"sig-bytes")
+    assert get_token(signer=signer) == "cert-token"
+    assertion = post.call_args.kwargs["data"]["client_assertion"]
+    hdr_b64, claims_b64, sig_b64 = assertion.split(".")
+    hdr = json.loads(base64.urlsafe_b64decode(hdr_b64 + "=="))
+    claims = json.loads(base64.urlsafe_b64decode(claims_b64 + "=="))
+    assert hdr["alg"] == "RS256" and "x5t" in hdr and "x5t#S256" in hdr
+    assert claims["iss"] == REVIEWER and claims["sub"] == REVIEWER
+    assert claims["exp"] - claims["nbf"] == 300
+    assert sig_b64
+
+    # Thumbprint via env (SHA-1 and SHA-256)
+    key_only = tmp_path / "key.pem"
+    key_only.write_text("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n", encoding="utf-8")
+    monkeypatch.setenv("AZURE_CLIENT_CERTIFICATE_THUMBPRINT", "aa" * 20)
+    jwt1 = build_client_assertion("https://login.example/tok", REVIEWER, key_only, now=100, signer=signer)
+    hdr1 = json.loads(base64.urlsafe_b64decode(jwt1.split(".")[0] + "=="))
+    assert "x5t" in hdr1 and "x5t#S256" not in hdr1
+    monkeypatch.setenv("AZURE_CLIENT_CERTIFICATE_THUMBPRINT", "bb" * 32)
+    jwt2 = build_client_assertion("https://login.example/tok", REVIEWER, key_only, now=100, signer=signer)
+    hdr2 = json.loads(base64.urlsafe_b64decode(jwt2.split(".")[0] + "=="))
+    assert "x5t#S256" in hdr2 and "x5t" not in hdr2
+
+    # Invalid cert inputs
+    monkeypatch.setenv("AZURE_CLIENT_CERTIFICATE_THUMBPRINT", "not-hex!")
+    with pytest.raises(ReviewError, match="hex"):
+        build_client_assertion("https://login.example/tok", REVIEWER, key_only, signer=signer)
+    monkeypatch.setenv("AZURE_CLIENT_CERTIFICATE_THUMBPRINT", "abcd")
+    with pytest.raises(ReviewError, match="SHA-1"):
+        build_client_assertion("https://login.example/tok", REVIEWER, key_only, signer=signer)
+    monkeypatch.delenv("AZURE_CLIENT_CERTIFICATE_THUMBPRINT")
+    with pytest.raises(ReviewError, match="CERTIFICATE"):
+        build_client_assertion("https://login.example/tok", REVIEWER, key_only, signer=signer)
+    bad_pem = tmp_path / "bad.pem"
+    bad_pem.write_text("-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n", encoding="utf-8")
+    with pytest.raises(ReviewError, match="invalid"):
+        build_client_assertion("https://login.example/tok", REVIEWER, bad_pem, signer=signer)
+    bin_pem = tmp_path / "bin.pem"
+    bin_pem.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(ReviewError, match="UTF-8"):
+        build_client_assertion("https://login.example/tok", REVIEWER, bin_pem, signer=signer)
+    big_pem = tmp_path / "big.pem"
+    big_pem.write_bytes(b"x" * 300_000)
+    with pytest.raises(ReviewError, match="large"):
+        build_client_assertion("https://login.example/tok", REVIEWER, big_pem, signer=signer)
+    with pytest.raises(ReviewError, match="Could not read"):
+        build_client_assertion("https://login.example/tok", REVIEWER, tmp_path / "none.pem", signer=signer)
+    monkeypatch.delenv("AZURE_CLIENT_CERTIFICATE_PATH")
+    with pytest.raises(ReviewError, match="AZURE_CLIENT_CERTIFICATE_PATH"):
+        get_token(auth="certificate")
+
+
+def test_device_code_authentication_and_cli_flags(monkeypatch, capsys):
+    import requests as req
+
+    from entra_access_review import get_token
+
+    monkeypatch.setenv("AZURE_TENANT_ID", ROLE)
+    monkeypatch.setenv("AZURE_CLIENT_ID", REVIEWER)
+    monkeypatch.delenv("AZURE_CLIENT_SECRET", raising=False)
+    sleep = Mock()
+    clock = iter([0.0, 1.0, 2.0, 3.0, 4.0]).__next__
+    notices = []
+    post = Mock(
+        side_effect=[
+            response(
+                body={
+                    "device_code": "dev-123",
+                    "user_code": "ABCD-1234",
+                    "verification_uri": "https://microsoft.com/devicelogin",
+                    "interval": 2,
+                    "expires_in": 60,
+                }
+            ),
+            response(400, {"error": "authorization_pending"}),
+            response(400, {"error": "slow_down"}),
+            response(200, {"access_token": "dc-token"}),
+        ]
+    )
+    monkeypatch.setattr(req, "post", post)
+    assert get_token(auth="device-code", sleep=sleep, monotonic=clock, notify=notices.append) == "dc-token"
+    assert notices == ["Sign in at https://microsoft.com/devicelogin and enter code: ABCD-1234"]
+    assert [c.args[0] for c in sleep.call_args_list] == [2, 2, 7]
+
+    # Error states: declined, expired, unknown error, timeout, start failure
+    for err, expected in (
+        ("authorization_declined", "declined"),
+        ("expired_token", "expired"),
+        ("bad_verification_code", "failed"),
+    ):
+        post.side_effect = [
+            response(body={"device_code": "d", "user_code": "U", "verification_uri": "https://m/d"}),
+            response(400, {"error": err}),
+        ]
+        with pytest.raises(ReviewError, match=expected):
+            get_token(
+                auth="device-code", sleep=Mock(), monotonic=iter([0.0, 1.0]).__next__, notify=lambda _: None
+            )
+
+    post.side_effect = [response(400, {})]
+    with pytest.raises(ReviewError, match="could not start"):
+        get_token(auth="device-code", sleep=Mock(), notify=lambda _: None)
+
+    post.side_effect = [
+        response(body={"device_code": "d", "user_code": "U", "verification_uri": "https://m/d"})
+    ]
+    with pytest.raises(ReviewError, match="timed out"):
+        get_token(
+            auth="device-code", sleep=Mock(), monotonic=iter([0.0, 9999.0]).__next__, notify=lambda _: None
+        )
+
+    with pytest.raises(ReviewError, match="Unsupported auth mode"):
+        get_token(auth="kerberos")
+
+    # CLI --cloud and --auth flags
+    monkeypatch.setenv("AZURE_CLOUD", "invalid-cloud")
+    assert main(["--demo", "roles"]) == 1
+    assert "Unsupported cloud" in capsys.readouterr().err
+    monkeypatch.delenv("AZURE_CLOUD")
+    monkeypatch.setenv("AZURE_AUTH", "invalid-auth")
+    assert main(["--demo", "roles"]) == 1
+    assert "Unsupported auth mode" in capsys.readouterr().err
+    monkeypatch.delenv("AZURE_AUTH")
+    assert main(["--demo", "--cloud", "usgov", "--auth", "oidc", "roles"]) == 0
+    capsys.readouterr()
+
+    # Live CLI path invokes get_token with cloud & auth & device-code scopes
+    fake_tok = Mock(return_value="live-tok")
+    monkeypatch.setattr("app.get_token", fake_tok)
+    fake_client = DemoClient()
+    monkeypatch.setattr("app.GraphClient", Mock(return_value=fake_client))
+    assert main(["--cloud", "usgov", "--auth", "device-code", "roles"]) == 0
+    out = capsys.readouterr().out
+    assert "LIVE (USGOV)" in out
+    assert fake_tok.call_args.kwargs["cloud"] == "usgov"
+    assert fake_tok.call_args.kwargs["auth"] == "device-code"
+    assert "https://graph.microsoft.us/AccessReview.Read.All" in fake_tok.call_args.kwargs["scopes"]
