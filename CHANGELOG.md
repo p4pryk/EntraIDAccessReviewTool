@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0 — 2026-12-21
+
+- **Bulk reads & PIM eligible assignments**: `snapshot` fetches direct active and PIM eligible role assignments (`--eligible`) in one paginated pass each instead of one request per role, and `deepen` calls `/instances` directly without re-reading definitions. `audit`, `coverage`, `overview`, `assignments`, `role`, `reviewers`, `suggest`, `snapshot`, `diff` and `report` all account for PIM eligible assignments and eligible reviewer conflicts.
+- **Modern auth & sovereign clouds**: add `--auth auto|secret|oidc|certificate|device-code` (supporting GitHub Actions / Azure Federated Identity Credentials, RS256 certificate client assertions with optional `cryptography`, and interactive device code flow) and `--cloud global|usgov|china` with strict per-cloud origin pinning.
+- **Review lifecycle & flexible reviewers**: add dry-run + confirmed `update` (in-place `PATCH` with stale check), `remind` (`sendReminder`) and `stop` (`stop`) commands; add `--reviewer-group` and `--fallback-reviewer` to `create` and `update`.
+- **Policy engine, SARIF & CI example**: add `policy.py` and `--policy FILE` (TOML/JSON) for critical (Tier-0) role elevation and time-bounded risk exceptions (`expired-exception` finding when past expiry); add `audit --sarif` (SARIF v2.1.0); add `examples/policy.toml` and `examples/workflows/scheduled-audit.yml`.
+- **Packaging & opt-in name resolution**: package the CLI as `entra-review` in `pyproject.toml`; add opt-in `--resolve-names` on `assignments`, `role` and `reviewers` using batched `/directoryObjects/getByIds`.
+
 ## Unreleased — 2026-10-17
 
 - Replace duplicated terminal menus with explicit, documented CLI commands.

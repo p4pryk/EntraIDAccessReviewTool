@@ -131,3 +131,158 @@ def test_local_graph_lifecycle_and_cli(monkeypatch, capsys):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_local_graph_v14_endpoints_over_http(monkeypatch, capsys):
+    from entra_access_review import (
+        DIRECTORY_GET_BY_IDS,
+        ELIGIBLE,
+        remind_plan,
+        stop_plan,
+        update_plan,
+    )
+
+    review_id = "55555555-5555-4555-8555-555555555555"
+    inst_id = "aaaaaaaa-aaaa-4aaa-8aaa-000000000099"
+    state = {
+        "review": {
+            "id": review_id,
+            "displayName": "Demo review",
+            "status": "InProgress",
+            "reviewers": [{"query": f"/users/{REVIEWER}", "queryType": "MicrosoftGraph"}],
+            "settings": {"instanceDurationInDays": 7, "mailNotificationsEnabled": False},
+        },
+        "instance": {
+            "id": inst_id,
+            "status": "InProgress",
+            "startDateTime": "2026-10-01T00:00:00Z",
+            "endDateTime": "2026-10-08T00:00:00Z",
+        },
+        "calls": [],
+    }
+
+    class UsGovLoopback:
+        def __init__(self, port):
+            self.port = port
+
+        def request(self, method, url, **kwargs):
+            parts = urlsplit(url)
+            assert parts.netloc == "graph.microsoft.us"
+            assert kwargs["headers"]["Authorization"] == "Bearer gov-token"
+            path = parts.path + ("?" + parts.query if parts.query else "")
+            return REAL_REQUEST(requests.Session(), method, f"http://127.0.0.1:{self.port}{path}", **kwargs)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, data=None):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            if data is not None:
+                self.wfile.write(json.dumps(data).encode())
+
+        def do_GET(self):
+            state["calls"].append(("GET", self.path))
+            if self.path.startswith("/v1.0" + ELIGIBLE):
+                return self.reply(
+                    200,
+                    {
+                        "value": [
+                            {
+                                "id": "elig-1",
+                                "principalId": REVIEWER,
+                                "roleDefinitionId": ROLE,
+                                "directoryScopeId": "/",
+                                "endDateTime": "2027-01-01T00:00:00Z",
+                            }
+                        ]
+                    },
+                )
+            if self.path == f"/v1.0{DEFINITIONS}/{review_id}":
+                return self.reply(200, state["review"])
+            if self.path == f"/v1.0{DEFINITIONS}/{review_id}/instances":
+                return self.reply(200, {"value": [state["instance"]]})
+            return self.reply(404, {})
+
+        def do_PATCH(self):
+            state["calls"].append(("PATCH", self.path))
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            state["review"].update(body)
+            return self.reply(200, state["review"])
+
+        def do_POST(self):
+            state["calls"].append(("POST", self.path))
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length)) if length else None
+            if self.path == "/v1.0" + DIRECTORY_GET_BY_IDS:
+                assert body["ids"] == [REVIEWER]
+                return self.reply(
+                    200,
+                    {
+                        "value": [
+                            {
+                                "@odata.type": "#microsoft.graph.user",
+                                "id": REVIEWER,
+                                "displayName": "Gov Reviewer",
+                                "userPrincipalName": "gov@example.us",
+                            }
+                        ]
+                    },
+                )
+            if self.path == f"/v1.0{DEFINITIONS}/{review_id}/instances/{inst_id}/sendReminder":
+                return self.reply(204)
+            if self.path == f"/v1.0{DEFINITIONS}/{review_id}/instances/{inst_id}/stop":
+                state["instance"]["status"] = "Completed"
+                return self.reply(204)
+            return self.reply(404, {})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = GraphClient(
+            "gov-token", session=UsGovLoopback(server.server_port), sleep=Mock(), cloud="usgov"
+        )
+        assert len(client.eligible_assignments(ROLE)) == 1
+        resolved = client.resolve_principals([REVIEWER])
+        assert resolved[REVIEWER]["displayName"] == "Gov Reviewer"
+
+        monkeypatch.setenv("AZURE_TENANT_ID", ROLE)
+        uplan = update_plan(client, ROLE, review_id, title="Updated Gov Review")
+        assert (
+            main(
+                ["--cloud", "usgov", "update", review_id, "--name", "Updated Gov Review", "--apply"],
+                client=client,
+                input_fn=lambda _: confirmation(uplan),
+            )
+            == 0
+        )
+        assert state["review"]["displayName"] == "Updated Gov Review"
+
+        rplan = remind_plan(client, ROLE, review_id)
+        assert (
+            main(
+                ["--cloud", "usgov", "remind", review_id, "--apply"],
+                client=client,
+                input_fn=lambda _: confirmation(rplan),
+            )
+            == 0
+        )
+
+        splan = stop_plan(client, ROLE, review_id)
+        assert (
+            main(
+                ["--cloud", "usgov", "stop", review_id, "--apply"],
+                client=client,
+                input_fn=lambda _: confirmation(splan),
+            )
+            == 0
+        )
+        assert state["instance"]["status"] == "Completed"
+        assert "Graph confirmed" in capsys.readouterr().out
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

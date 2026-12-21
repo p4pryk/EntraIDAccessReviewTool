@@ -6,6 +6,7 @@ Validated on 2026-12-21 for `p4pryk/EntraIDAccessReviewTool`.
 
 | Environment | Python | Result |
 | --- | --- | --- |
+| Local Linux, v1.4 (bulk reads, PIM eligible, OIDC/cert/device-code, clouds, lifecycle, policy, SARIF, resolve-names) | 3.12 | 174 tests passed, 99% statement coverage |
 | Local Linux, robustness pass (odd remote shapes, numbered ranges, no-clobber writes) | 3.12 | 159 tests passed, 99% statement coverage |
 | Local Linux, suite with `role`, `reviewers`, `trend` and report charts | 3.13 | 112 tests passed, 99% statement coverage |
 | GitHub Actions / Linux, commit `0f006b2` | 3.11, 3.12, 3.13 | 94 tests passed per version |
@@ -16,7 +17,7 @@ Validated on 2026-12-21 for `p4pryk/EntraIDAccessReviewTool`.
 
 | Quality check | Result |
 | --- | --- |
-| Statement coverage | 98.80% (329/333 statements) |
+| Statement coverage | 98.80% across `app`, `audit`, `entra_access_review`, `policy`, `report`, `schedule` |
 | Ruff lint and formatting | Passed |
 | Runtime dependency audit | No known vulnerabilities found |
 | Gitleaks history and publication scans | No secrets found |
