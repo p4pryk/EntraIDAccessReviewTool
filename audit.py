@@ -59,19 +59,31 @@ def is_live(review, today):
 def role_findings(row, today):
     role = row["role"]
     name, role_id = role.get("displayName", "Unnamed role"), role.get("id", "-")
-    count = row.get("assignments")
+    active = row.get("assignments")
+    eligible = row.get("eligibleAssignments")
+    counted = active is not None or eligible is not None
+    total = (active or 0) + (eligible or 0)
     if not row["covered"]:
-        if count:
+        if total:
+            if eligible is None:
+                detail = f"{active} direct assignment(s) and no review definition names this role."
+            elif active is None:
+                detail = f"{eligible} PIM eligible assignment(s) and no review definition names this role."
+            else:
+                detail = (
+                    f"{active} direct and {eligible} PIM eligible assignment(s) "
+                    "and no review definition names this role."
+                )
             yield finding(
                 "high",
                 "unreviewed-assignments",
                 "Assigned role has no review",
                 name,
                 role_id,
-                f"{count} direct assignment(s) and no review definition names this role.",
+                detail,
                 "Preview a review with: create --role ROLE_ID --reviewer USER_UUID",
             )
-        elif count is None:
+        elif not counted:
             yield finding(
                 "medium",
                 "unreviewed-role",
@@ -82,14 +94,24 @@ def role_findings(row, today):
                 "Run again with --assignments to rank this gap, then preview a review.",
             )
         else:
+            detail = (
+                "No review definition names this role; it has no direct or PIM eligible assignments now."
+                if eligible is not None
+                else "No review definition names this role; it has no direct assignments now."
+            )
+            action = (
+                "Confirm whether this role should stay excluded from periodic reviews."
+                if eligible is not None
+                else "Review eligible assignments in Entra before deciding that no review is needed."
+            )
             yield finding(
                 "low",
                 "unreviewed-empty-role",
                 "Unassigned role has no review",
                 name,
                 role_id,
-                "No review definition names this role; it has no direct assignments now.",
-                "Review eligible assignments in Entra before deciding that no review is needed.",
+                detail,
+                action,
             )
     elif not any(is_live(review, today) for review in row["reviews"]):
         yield finding(
@@ -144,7 +166,7 @@ def review_findings(review, principals, today):
             "single-reviewer",
             "One reviewer only",
             "A single reviewer decides every item; absence blocks the whole review.",
-            "Recreate the review with a second reviewer (repeat --reviewer).",
+            "Add a second reviewer with: update REVIEW_ID --reviewer USER_UUID --reviewer SECOND_UUID",
         )
     conflicted = sorted(set(users) & set(principals or []))
     if conflicted:
@@ -152,8 +174,7 @@ def review_findings(review, principals, today):
             "medium",
             "reviewer-holds-role",
             "Reviewer holds the role under review",
-            f"{len(conflicted)} reviewer(s) are directly assigned to the reviewed role: "
-            + ", ".join(conflicted[:3]),
+            f"{len(conflicted)} reviewer(s) hold the reviewed role: " + ", ".join(conflicted[:3]),
             "Add an independent reviewer so that nobody decides on their own access.",
         )
     instance = review.get("latestInstance")
@@ -170,7 +191,7 @@ def review_findings(review, principals, today):
             "Review period ended with open decisions" if late else "Decisions still pending",
             f"{pending} of {total} item(s) not reviewed; the instance "
             + (f"ended {end}." if late else f"closes {end or 'on an unknown date'}."),
-            "Remind the reviewers: decisions REVIEW_ID --decision NotReviewed",
+            "Remind the reviewers: remind REVIEW_ID  (or inspect: decisions REVIEW_ID --decision NotReviewed)",
         )
     unapplied = review.get("deniedNotApplied", 0)
     if unapplied and str(instance.get("status")) in ("Completed", "Applied"):
@@ -188,7 +209,10 @@ def audit(data, today):
     findings = []
     principals = {}
     # Largest unreviewed roles first within a severity; the sort below is stable.
-    for row in sorted(data["coverage"], key=lambda row: -(row.get("assignments") or 0)):
+    for row in sorted(
+        data["coverage"],
+        key=lambda row: -((row.get("assignments") or 0) + (row.get("eligibleAssignments") or 0)),
+    ):
         findings.extend(role_findings(row, today))
         for review in row["reviews"]:
             principals.setdefault(str(review.get("id")), []).extend(row.get("principals") or [])

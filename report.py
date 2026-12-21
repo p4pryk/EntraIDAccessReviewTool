@@ -9,7 +9,15 @@ import io
 from datetime import date
 
 from schedule import add_months, upcoming
-from entra_access_review import ReviewError, coverage, guid, role_kind, schedule_label, scope_text
+from entra_access_review import (
+    GraphClient,
+    ReviewError,
+    coverage,
+    guid,
+    role_kind,
+    schedule_label,
+    scope_text,
+)
 
 DECISIONS = ("Approve", "Deny", "DontKnow", "NotReviewed")
 DECISION_LABELS = {
@@ -35,18 +43,76 @@ def latest_instance(instances):
     return max(dated, key=lambda i: i["startDateTime"]) if dated else (instances[-1] if instances else None)
 
 
-def snapshot(client, *, assignments=False, deep=False):
+def _group_by_role(items):
+    grouped = {}
+    for item in items:
+        role_id = item.get("roleDefinitionId")
+        if isinstance(role_id, str):
+            grouped.setdefault(role_id.lower(), []).append(item)
+    return grouped
+
+
+def _principals_of(items):
+    return sorted({str(a.get("principalId")) for a in items if a.get("principalId")})
+
+
+def _uses_default(client, name):
+    """True when client uses GraphClient's unmodified method (neither subclassed nor monkeypatched)."""
+    return (
+        isinstance(client, GraphClient)
+        and name not in vars(client)
+        and getattr(type(client), name, None) is getattr(GraphClient, name)
+    )
+
+
+def snapshot(client, *, assignments=False, eligible=False, deep=False):
     """Collect one consistent picture of roles and reviews. Extra detail costs extra requests."""
     roles, reviews = client.roles(), client.reviews()
     rows = coverage(roles, reviews)
     if assignments:
-        for row in rows:
+        grouped = None
+        if _uses_default(client, "assignments"):
             try:
-                found = client.assignments(row["role"].get("id"))
+                grouped = _group_by_role(client.all_assignments())
+            except ReviewError:
+                grouped = None
+        for row in rows:
+            role_id = row["role"].get("id")
+            if grouped is not None:
+                found = grouped.get(str(role_id).lower(), [])
                 row["assignments"] = len(found)
-                row["principals"] = sorted({str(a.get("principalId")) for a in found if a.get("principalId")})
+                row["principals"] = _principals_of(found)
+                continue
+            try:
+                found = client.assignments(role_id)
+                row["assignments"] = len(found)
+                row["principals"] = _principals_of(found)
             except ReviewError:
                 row["assignments"] = None
+    if eligible:
+        grouped_el = None
+        if _uses_default(client, "eligible_assignments"):
+            try:
+                grouped_el = _group_by_role(client.eligible_assignments())
+            except ReviewError:
+                grouped_el = None
+        for row in rows:
+            role_id = row["role"].get("id")
+            if grouped_el is not None:
+                found = grouped_el.get(str(role_id).lower(), [])
+                row["eligibleAssignments"] = len(found)
+                elig_principals = _principals_of(found)
+                row["eligiblePrincipals"] = elig_principals
+                row["principals"] = sorted(set(row.get("principals") or []) | set(elig_principals))
+                continue
+            try:
+                found = client.eligible_assignments(role_id)
+                row["eligibleAssignments"] = len(found)
+                elig_principals = _principals_of(found)
+                row["eligiblePrincipals"] = elig_principals
+                row["principals"] = sorted(set(row.get("principals") or []) | set(elig_principals))
+            except ReviewError:
+                row["eligibleAssignments"] = None
     if deep:
         deepen(client, reviews)
     return {"roles": roles, "reviews": reviews, "coverage": rows}
@@ -54,9 +120,15 @@ def snapshot(client, *, assignments=False, deep=False):
 
 def deepen(client, reviews):
     """Attach the latest instance and its decisions to each review; failures leave it empty."""
+    direct = _uses_default(client, "details")
     for review in reviews:
         try:
-            instance = latest_instance(client.details(review.get("id"))["instances"])
+            instances = (
+                client.instances(review.get("id"))
+                if direct
+                else client.details(review.get("id"))["instances"]
+            )
+            instance = latest_instance(instances)
             review["latestInstance"] = instance
             if instance:
                 items = client.decisions(review["id"], instance.get("id"))
@@ -428,6 +500,7 @@ def html_report(
 ):
     roles, reviews, rows = data["roles"], data["reviews"], data["coverage"]
     counted = any("assignments" in row for row in rows)
+    has_eligible = any("eligibleAssignments" in row for row in rows)
     deep = any("latestInstance" in review for review in reviews)
     covered = sum(row["covered"] for row in rows)
     missing = len(rows) - covered
@@ -440,19 +513,36 @@ def html_report(
         tile("Roles without a review", missing, "No definition names these roles"),
         tile("Review definitions", len(reviews), f"{active} in progress"),
     ]
-    if counted:
-        exposed = sum(row.get("assignments") or 0 for row in rows if not row["covered"])
-        tiles.append(tile("Unreviewed assignments", exposed, "Direct active assignments to uncovered roles"))
+    if counted or has_eligible:
+        exposed = sum(
+            (row.get("assignments") or 0) + (row.get("eligibleAssignments") or 0)
+            for row in rows
+            if not row["covered"]
+        )
+        scope_note = (
+            "Direct active and PIM eligible assignments to uncovered roles"
+            if counted and has_eligible
+            else "PIM eligible assignments to uncovered roles"
+            if has_eligible
+            else "Direct active assignments to uncovered roles"
+        )
+        tiles.append(tile("Unreviewed assignments", exposed, scope_note))
     if findings is not None:
         high = sum(item["severity"] == "high" for item in findings)
         tiles.append(tile("Findings", len(findings), f"{high} high severity", extra=severity_bar(findings)))
     most = max([row.get("assignments") or 0 for row in rows] or [0])
+    most_el = max([row.get("eligibleAssignments") or 0 for row in rows] or [0])
 
     def order(row):
-        return (row["covered"], -(row.get("assignments") or 0), str(row["role"].get("displayName", "")))
+        return (
+            row["covered"],
+            -((row.get("assignments") or 0) + (row.get("eligibleAssignments") or 0)),
+            str(row["role"].get("displayName", "")),
+        )
 
     role_headers = [("Role", False), ("Type", False), ("Coverage", False), ("Reviews", True)]
     role_headers += [("Direct assignments", True)] if counted else []
+    role_headers += [("Eligible assignments", True)] if has_eligible else []
     role_headers += [("Role ID", False)]
     role_rows = []
     for row in sorted(rows, key=order):
@@ -467,6 +557,14 @@ def html_report(
         if counted:
             count = row.get("assignments")
             width = round(100 * count / most) if count and most else 0
+            cells.append(
+                f'<span class="qty"><i style="width:{width}%"></i></span>{esc(count)}'
+                if count is not None
+                else esc(None)
+            )
+        if has_eligible:
+            count = row.get("eligibleAssignments")
+            width = round(100 * count / most_el) if count and most_el else 0
             cells.append(
                 f'<span class="qty"><i style="width:{width}%"></i></span>{esc(count)}'
                 if count is not None
@@ -506,6 +604,12 @@ def html_report(
         review_rows.append(cells)
 
     marker = '<span class="demo">Fictional demo data</span>' if demo else ""
+    assign_footer = (
+        "Assignment counts include direct active and PIM eligible assignments; group members are not counted."
+        if has_eligible
+        else "Assignment counts are direct active assignments only; eligible assignments and group "
+        "members are not counted."
+    )
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
@@ -519,7 +623,7 @@ def html_report(
         + findings_block(findings)
         + "<h2>Roles</h2>"
         '<p class="note">Roles without a review come first'
-        + (", most direct assignments first" if counted else "")
+        + (", most assignments first" if counted or has_eligible else "")
         + ".</p>"
         + table(role_headers, role_rows, "No role definitions returned.")
         + "<h2>Review definitions</h2>"
@@ -532,8 +636,7 @@ def html_report(
         "<li>Coverage means a review definition names the role. It does not prove that the review is "
         "current, complete or that its decisions were applied.</li>"
         "<li>Reviews of groups that hold a role are not matched to that role.</li>"
-        "<li>Assignment counts are direct active assignments only; eligible assignments and group "
-        "members are not counted.</li>"
+        f"<li>{assign_footer}</li>"
         "<li>This file contains tenant data. Share it as you would any access record.</li>"
         "</ul></footer></main></body></html>\n"
     )
@@ -562,6 +665,7 @@ def markdown_report(data, *, tenant, generated, demo=False, findings=None, title
     roles, reviews, rows = data["roles"], data["reviews"], data["coverage"]
     covered = sum(row["covered"] for row in rows)
     counted = any("assignments" in row for row in rows)
+    has_eligible = any("eligibleAssignments" in row for row in rows)
     percent = round(100 * covered / len(rows)) if rows else 0
     parts = [
         f"# {md(title or 'Role review coverage')}\n",
@@ -584,10 +688,16 @@ def markdown_report(data, *, tenant, generated, demo=False, findings=None, title
             )
         )
     headers = (
-        ["Role", "Type", "Coverage", "Reviews"] + (["Direct assignments"] if counted else []) + ["Role ID"]
+        ["Role", "Type", "Coverage", "Reviews"]
+        + (["Direct assignments"] if counted else [])
+        + (["Eligible assignments"] if has_eligible else [])
+        + ["Role ID"]
     )
     role_rows = []
-    for row in sorted(rows, key=lambda r: (r["covered"], -(r.get("assignments") or 0))):
+    for row in sorted(
+        rows,
+        key=lambda r: (r["covered"], -((r.get("assignments") or 0) + (r.get("eligibleAssignments") or 0))),
+    ):
         role = row["role"]
         kind = role_kind(role)
         cells = [
@@ -597,6 +707,7 @@ def markdown_report(data, *, tenant, generated, demo=False, findings=None, title
             len(row["reviews"]),
         ]
         cells += [row.get("assignments")] if counted else []
+        cells += [row.get("eligibleAssignments")] if has_eligible else []
         role_rows.append([*cells, role.get("id")])
     parts += ["\n## Roles\n", md_table(headers, role_rows, "No role definitions returned.")]
     review_rows = []

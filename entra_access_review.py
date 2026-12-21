@@ -12,10 +12,12 @@ from uuid import UUID
 
 import requests
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 GRAPH = "https://graph.microsoft.com/v1.0"
 DEFINITIONS = "/identityGovernance/accessReviews/definitions"
 ROLES = "/roleManagement/directory/roleDefinitions"
+ASSIGNMENTS = "/roleManagement/directory/roleAssignments"
+ELIGIBLE = "/roleManagement/directory/roleEligibilityScheduleInstances"
 TIMEOUT = (5, 30)
 
 
@@ -187,17 +189,32 @@ class GraphClient:
     def assignments(self, role_id):
         role_id = guid(role_id)
         return self.collection(
-            f"/roleManagement/directory/roleAssignments?$filter=roleDefinitionId eq '{role_id}'"
+            f"{ASSIGNMENTS}?$filter=roleDefinitionId eq '{role_id}'"
             "&$select=id,principalId,roleDefinitionId,directoryScopeId"
         )
+
+    def all_assignments(self):
+        """Fetch all direct active directory role assignments in one paginated pass."""
+        return self.collection(f"{ASSIGNMENTS}?$select=id,principalId,roleDefinitionId,directoryScopeId")
+
+    def eligible_assignments(self, role_id=None):
+        """Fetch PIM eligible directory role assignments (all, or filtered to one role)."""
+        select = "$select=id,principalId,roleDefinitionId,directoryScopeId,startDateTime,endDateTime"
+        if role_id is None:
+            return self.collection(f"{ELIGIBLE}?{select}")
+        role_id = guid(role_id)
+        return self.collection(f"{ELIGIBLE}?$filter=roleDefinitionId eq '{role_id}'&{select}")
 
     def reviews(self):
         return self.collection(DEFINITIONS)
 
+    def instances(self, review_id):
+        return self.collection(f"{DEFINITIONS}/{guid(review_id)}/instances")
+
     def details(self, review_id):
         path = f"{DEFINITIONS}/{guid(review_id)}"
         result = self.request("GET", path)
-        result["instances"] = self.collection(path + "/instances")
+        result["instances"] = self.instances(review_id)
         return result
 
     def decisions(self, review_id, instance_id):
@@ -422,13 +439,18 @@ class DemoClient(GraphClient):
         self.created = 0
 
     def request(self, method, path, payload=None):
-        if path.startswith("/roleManagement/directory/roleAssignments?") and method == "GET":
-            role_id = path.split("roleDefinitionId eq '")[1].split("'")[0]
-            return {
-                "value": copy.deepcopy(
-                    [r for r in self.data["assignments"] if r["roleDefinitionId"] == role_id]
-                )
-            }
+        if path.startswith(ASSIGNMENTS) and method == "GET":
+            items = self.data.get("assignments", [])
+            if "roleDefinitionId eq '" in path:
+                role_id = path.split("roleDefinitionId eq '")[1].split("'")[0]
+                items = [r for r in items if r.get("roleDefinitionId") == role_id]
+            return {"value": copy.deepcopy(items)}
+        if path.startswith(ELIGIBLE) and method == "GET":
+            items = self.data.get("eligibleAssignments", [])
+            if "roleDefinitionId eq '" in path:
+                role_id = path.split("roleDefinitionId eq '")[1].split("'")[0]
+                items = [r for r in items if r.get("roleDefinitionId") == role_id]
+            return {"value": copy.deepcopy(items)}
         if path == ROLES and method == "GET":
             return {"value": copy.deepcopy(self.data["roles"])}
         if path.startswith(ROLES + "/") and method == "GET":
