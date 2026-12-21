@@ -4,7 +4,10 @@ Every check works on a snapshot. Checks that need assignment counts or decision 
 are skipped when the snapshot was taken without them; nothing is guessed.
 """
 
+from datetime import date, timedelta
+
 from entra_access_review import ReviewError, guid
+from schedule import occurrences
 
 SEVERITIES = ("high", "medium", "low")
 OPEN_STATES = ("InProgress", "NotStarted", "Initializing", "Starting")
@@ -45,6 +48,10 @@ def is_live(review, today):
     if not isinstance(recurrence, dict) or not isinstance(recurrence.get("pattern"), dict):
         return False
     span = recurrence.get("range") if isinstance(recurrence.get("range"), dict) else {}
+    if span.get("type") == "numbered":
+        # Live while an instance of the fixed count is still to come.
+        first = date.fromisoformat(today)
+        return bool(occurrences(review, first, first + timedelta(days=366 * 50)))
     end = span.get("endDate")
     return not (isinstance(end, str) and span.get("type") == "endDate" and end < today)
 
@@ -131,7 +138,7 @@ def review_findings(review, principals, today):
             "No reviewers are set, so each principal attests their own access.",
             "Recreate the review with explicit, independent reviewers.",
         )
-    elif isinstance(reviewers, list) and len(reviewers) == 1:
+    elif isinstance(reviewers, list) and len(reviewers) == 1 and len(users) == 1:
         yield found(
             "low",
             "single-reviewer",

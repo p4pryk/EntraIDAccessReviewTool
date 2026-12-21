@@ -30,10 +30,18 @@ def guid(value):
         raise ReviewError("Expected a UUID identifier.") from None
 
 
+def env_guid(name):
+    """A UUID from the process environment, with an error that names the variable."""
+    try:
+        return guid(os.environ.get(name))
+    except ReviewError:
+        raise ReviewError(f"Set {name} to a UUID in the process environment.") from None
+
+
 def get_token():
     """Use process environment only; do not save credentials or token responses."""
-    tenant = guid(os.environ.get("AZURE_TENANT_ID"))
-    client = guid(os.environ.get("AZURE_CLIENT_ID"))
+    tenant = env_guid("AZURE_TENANT_ID")
+    client = env_guid("AZURE_CLIENT_ID")
     secret = os.environ.get("AZURE_CLIENT_SECRET", "")
     if not secret.strip():
         raise ReviewError("Set AZURE_CLIENT_SECRET in the process environment.")
@@ -117,6 +125,10 @@ class GraphClient:
                     allow_redirects=False,
                 )
             except requests.RequestException:
+                # Reads are idempotent: a dropped connection or timeout is retried, bounded.
+                if method == "GET" and attempt < 2:
+                    self._sleep(retry_delay(None, attempt))
+                    continue
                 message = "Graph connection failed."
                 if method != "GET":
                     message += " Outcome unknown; inspect reviews before trying again."

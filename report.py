@@ -81,7 +81,9 @@ def csv_text(rows, columns):
             value = row.get(key)
             cell = "" if value is None else " ".join(str(value).split())
             cell = "".join(c for c in cell if c.isprintable())
-            cells.append("'" + cell if cell[:1] in ("=", "+", "-", "@") else cell)
+            # The bare "-" placeholder cannot run as a formula; keep it readable.
+            risky = cell[:1] in ("=", "+", "-", "@") and cell != "-"
+            cells.append("'" + cell if risky else cell)
         writer.writerow(cells)
     return buffer.getvalue()
 

@@ -3,9 +3,10 @@
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from entra_access_review import (
     ROLES,
@@ -17,6 +18,7 @@ from entra_access_review import (
     confirmation,
     create_plan,
     delete_plan,
+    env_guid,
     get_token,
     guid,
     reviews_for_role,
@@ -267,15 +269,19 @@ def field(label, value, color=False, style=""):
     print("  " + paint(label.ljust(13), "dim", color) + paint(value, style, color))
 
 
+ROLE_IN_QUERY = re.compile(r"roledefinitions/([0-9a-f-]{36})|roledefinitionid eq '([0-9a-f-]{36})'")
+
+
 def role_of(review):
-    """Role UUID named by a role-scoped review, or '-' for other scopes."""
+    """Role UUID named by a role-scoped review, or '-' for other scopes such as groups."""
     scope = review.get("scope")
     query = scope.get("query") if isinstance(scope, dict) else ""
-    for part in str(query).replace("'", "/").split("/"):
+    match = ROLE_IN_QUERY.search(str(query).lower())
+    if match:
         try:
-            return guid(part)
+            return guid(match.group(1) or match.group(2))
         except ReviewError:
-            continue
+            pass
     return "-"
 
 
@@ -390,12 +396,19 @@ def emit(args, raw, shown, columns, color, noun, note=None):
         if key is None:
             names = ", ".join(title.lower() for title, *_ in columns)
             raise ReviewError(f"Unknown sort column. Choose one of: {names}.")
-        values = [row.get(key) for _, row in pairs]
-        numeric = all(isinstance(v, int) and not isinstance(v, bool) for v in values)
-        pairs.sort(
-            key=lambda pair: pair[1].get(key) if numeric else str(pair[1].get(key, "")).casefold(),
+
+        def blank(value):
+            return value is None or value in ("", "-")
+
+        values = [row.get(key) for _, row in pairs if not blank(row.get(key))]
+        numeric = bool(values) and all(isinstance(v, int) and not isinstance(v, bool) for v in values)
+        filled = [pair for pair in pairs if not blank(pair[1].get(key))]
+        filled.sort(
+            key=lambda pair: pair[1].get(key) if numeric else str(pair[1].get(key)).casefold(),
             reverse=args.desc,
         )
+        # Rows without a value stay last whichever way the column is sorted.
+        pairs = filled + [pair for pair in pairs if blank(pair[1].get(key))]
     limit = getattr(args, "limit", None)
     if limit is not None:
         if limit < 1:
@@ -878,7 +891,7 @@ def show_decisions(args, client, color):
             raise ReviewError("This review has no instances yet, so there are no decisions.")
         instance_id = guid(instance.get("id"))
     else:
-        instance = next((i for i in review["instances"] if i.get("id") == instance_id), {})
+        instance = next((i for i in review["instances"] if str(i.get("id")).lower() == instance_id), {})
     items = client.decisions(args.review_id, instance_id)
     counts = tally(items)
     if args.decision:
@@ -938,15 +951,18 @@ def write_report(args, client, tenant, color, opener=None):
         raise ReviewError("Report file already exists. Choose another --out or add --force.")
     if args.title is not None and not 1 <= len(args.title.strip()) <= 120:
         raise ReviewError("Report title must contain 1–120 characters.")
+    if not 1 <= args.days <= 1095:
+        raise ReviewError("--days must be between 1 and 1095.")
+    if args.history and kind != "html":
+        raise ReviewError("--history adds a chart and needs an HTML report.")
+    # Validate local inputs before any Graph request.
+    history = trend([load_baseline(path) for path in args.history]) if args.history else None
     data = snapshot(client, assignments=args.assignments, deep=args.deep)
     generated = "2026-10-17" if args.demo else datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     build = markdown_report if kind == "md" else html_report
     findings = audit(data, today(args))
-    if not 1 <= args.days <= 1095:
-        raise ReviewError("--days must be between 1 and 1095.")
     options = {}
     if kind == "html":
-        history = trend([load_baseline(path) for path in args.history]) if args.history else None
         options = {"today": today(args), "days": args.days, "history": history}
     page = build(
         data,
@@ -978,6 +994,12 @@ def change(args, client, tenant, color, input_fn):
     existing = []
     if args.command == "create":
         start = args.start or today(args)
+        try:
+            valid = date.fromisoformat(start).isoformat() == start
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ReviewError("Start date must use YYYY-MM-DD.")
         if start < today(args):
             raise ReviewError("Start date cannot be in the past.")
         plan = create_plan(
@@ -1017,12 +1039,14 @@ def change(args, client, tenant, color, input_fn):
 
 
 def main(argv=None, *, client=None, input_fn=input):
+    choice = "auto"
     try:
         arguments = sys.argv[1:] if argv is None else argv
         if not arguments:
             parser().print_help()
             return 0
         args = parser().parse_args(arguments)
+        choice = args.color
         offline = (
             (args.command == "diff" and bool(args.other))
             or args.command == "trend"
@@ -1035,7 +1059,7 @@ def main(argv=None, *, client=None, input_fn=input):
                 "two saved snapshots" if args.command == "diff" else "no tenant contacted"
             )
         else:
-            tenant = guid(os.environ.get("AZURE_TENANT_ID"))
+            tenant = env_guid("AZURE_TENANT_ID")
         if client is None and not offline:
             client = DemoClient() if args.demo else GraphClient(get_token())
         args.json = getattr(args, "json", False)
@@ -1150,7 +1174,7 @@ def main(argv=None, *, client=None, input_fn=input):
         return 0
     except (ReviewError, EOFError, KeyboardInterrupt) as error:
         print(
-            paint("Error: ", "red", use_color(sys.stderr))
+            paint("Error: ", "red", use_color(sys.stderr, choice))
             + (str(error) if isinstance(error, ReviewError) else "Cancelled. No further requests sent."),
             file=sys.stderr,
         )
