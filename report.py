@@ -737,3 +737,84 @@ def markdown_report(data, *, tenant, generated, demo=False, findings=None, title
         "current, complete or that its decisions were applied. This file contains tenant data.",
     ]
     return "\n".join(parts) + "\n"
+
+
+SARIF_LEVELS = {"high": "error", "medium": "warning", "low": "note"}
+
+
+def sarif_report(findings, *, version, tenant=None):
+    """Build a SARIF v2.1.0 document for GitHub Code Scanning and Azure DevOps."""
+    import hashlib
+
+    from audit import CHECKS
+
+    rules = []
+    for code, (severity, title, needs) in CHECKS.items():
+        base_level = SARIF_LEVELS.get(severity.split("/")[0], "warning")
+        rules.append(
+            {
+                "id": code,
+                "name": "".join(part.capitalize() for part in code.split("-")),
+                "shortDescription": {"text": title},
+                "defaultConfiguration": {"level": base_level},
+                "properties": {"needs": needs or "none"},
+            }
+        )
+    results = []
+    for item in findings:
+        code = str(item.get("code") or "finding")
+        subject_id = str(item.get("subjectId") or "-")
+        subject = str(item.get("subject") or "-")
+        severity = str(item.get("severity") or "medium")
+        fingerprint = hashlib.sha256(f"{code}:{subject_id}".encode()).hexdigest()[:16]
+        props = {
+            "severity": severity,
+            "subject": subject,
+            "subjectId": subject_id,
+            "action": str(item.get("action") or ""),
+        }
+        if item.get("critical"):
+            props["critical"] = True
+        results.append(
+            {
+                "ruleId": code,
+                "level": SARIF_LEVELS.get(severity, "warning"),
+                "message": {
+                    "text": (
+                        f"{item.get('title', code)}: {subject} ({subject_id}) — "
+                        f"{item.get('detail', '')} Next: {item.get('action', '')}"
+                    ).strip()
+                },
+                "locations": [
+                    {
+                        "logicalLocations": [
+                            {
+                                "name": subject,
+                                "fullyQualifiedName": f"{code}/{subject_id}",
+                                "kind": "resource",
+                            }
+                        ]
+                    }
+                ],
+                "partialFingerprints": {"primaryLocationLineHash": fingerprint},
+                "properties": props,
+            }
+        )
+    run = {
+        "tool": {
+            "driver": {
+                "name": "EntraIDAccessReviewTool",
+                "version": version,
+                "informationUri": "https://github.com/p4pryk/EntraIDAccessReviewTool",
+                "rules": rules,
+            }
+        },
+        "results": results,
+    }
+    if tenant:
+        run["properties"] = {"tenant": tenant}
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [run],
+    }

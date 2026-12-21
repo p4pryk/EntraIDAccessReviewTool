@@ -299,6 +299,7 @@ CHECKS = {
     "overdue-decisions": ("high", "Review period ended with open decisions", "--deep"),
     "pending-decisions": ("medium", "Decisions still pending", "--deep"),
     "denied-not-applied": ("high", "Denied access was not removed", "--deep"),
+    "expired-exception": ("medium", "Policy exception expired", "--policy"),
 }
 
 

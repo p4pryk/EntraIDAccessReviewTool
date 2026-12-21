@@ -34,6 +34,7 @@ from entra_access_review import (
     update_plan,
 )
 from audit import CHECKS, SEVERITIES, audit, compare, reviewer_ids, reviewer_load, select, trend, worst
+from policy import apply_policy, load_policy
 from schedule import lane, ruler, upcoming
 from report import (
     DECISION_LABELS,
@@ -44,6 +45,7 @@ from report import (
     latest_instance,
     markdown_report,
     md_table,
+    sarif_report,
     snapshot,
     tally,
 )
@@ -180,7 +182,11 @@ def parser():
             continue
         output.add_argument("--csv", action="store_true", help="Output CSV only for spreadsheets")
         output.add_argument("--md", action="store_true", help="Output a Markdown table only")
-        command.add_argument("--out", metavar="FILE", help="Write --json, --csv or --md output to FILE")
+        if command is checks:
+            output.add_argument(
+                "--sarif", action="store_true", help="Output SARIF v2.1.0 for CI code scanning"
+            )
+        command.add_argument("--out", metavar="FILE", help="Write --json, --csv, --md or --sarif to FILE")
         command.add_argument("--force", action="store_true", help="Replace FILE if it already exists")
         command.add_argument("--sort", metavar="COLUMN", help="Sort by a column title, e.g. 'role id'")
         command.add_argument("--desc", action="store_true", help="Sort descending")
@@ -203,6 +209,10 @@ def parser():
     report.add_argument(
         "--deep", action="store_true", help="Add each review's latest instance and decision progress"
     )
+    for command in (overview, checks, keep, delta, report):
+        command.add_argument(
+            "--policy", metavar="FILE", help="TOML/JSON policy file for critical roles and exceptions"
+        )
     create = commands.add_parser("create", help="Preview a review for ONE role; dry-run by default")
     create.add_argument("--role", required=True, type=guid)
     create.add_argument(
@@ -559,7 +569,12 @@ def emit(args, raw, shown, columns, color, noun, note=None):
 
 def machine(args):
     """True for output meant for another program: no banner, no color, no hints."""
-    return bool(args.json or getattr(args, "csv", False) or getattr(args, "md", False))
+    return bool(
+        args.json
+        or getattr(args, "csv", False)
+        or getattr(args, "md", False)
+        or getattr(args, "sarif", False)
+    )
 
 
 def refuse_existing(path, force, noun="Output file"):
@@ -774,12 +789,30 @@ def show_trend(args, color):
         print(paint(change, "green" if delta > 0 else "yellow" if delta < 0 else "dim", color))
 
 
-def show_audit(args, client, color):
+def evaluate_findings(data, args):
+    """Run audit checks and apply any configured policy file. Returns (findings, suppressed)."""
+    findings = audit(data, today(args))
+    policy_path = getattr(args, "policy", None)
+    if not policy_path:
+        return findings, []
+    return apply_policy(findings, data, load_policy(policy_path), today(args))
+
+
+def show_audit(args, client, tenant, color):
     data = snapshot(client, assignments=args.assignments, eligible=args.eligible, deep=args.deep)
-    findings = select(audit(data, today(args)), args.only, args.ignore)
+    findings, suppressed = evaluate_findings(data, args)
+    findings = select(findings, args.only, args.ignore)
     failed = bool(args.fail_on) and worst(findings, args.fail_on)
     if args.severity:
         findings = [f for f in findings if SEVERITIES.index(f["severity"]) <= SEVERITIES.index(args.severity)]
+    if getattr(args, "sarif", False):
+        body = safe_json(sarif_report(findings, version=__version__, tenant=tenant)) + "\n"
+        if args.out:
+            save(args.out, body, args.force)
+            print(f"Wrote {len(findings)} finding(s) as SARIF to {args.out}", file=sys.stderr)
+        else:
+            print(body, end="")
+        return 2 if failed else 0
     columns = [
         ("SEVERITY", "severity", 8),
         ("FINDING", "title", 44),
@@ -799,7 +832,7 @@ def show_audit(args, client, color):
         )
         return 2 if failed else 0
     if args.out:
-        raise ReviewError("Use --out together with --json, --csv or --md.")
+        raise ReviewError("Use --out together with --json, --csv, --md or --sarif.")
     print(paint("AUDIT", "bold", color) + f"  {len(findings)} finding(s)   " + severity_line(findings, color))
     if not findings:
         print(paint("\nNothing to report for the checks that ran.", "green", color))
@@ -810,6 +843,10 @@ def show_audit(args, client, color):
         subject = text(item["subject"]) + paint("  " + text(item["subjectId"]), "dim", color)
         for line in (subject, text(item["detail"]), paint(f"{arrow} " + text(item["action"]), "dim", color)):
             print("        " + line)
+    if suppressed:
+        print(
+            paint(f"\n{len(suppressed)} finding(s) suppressed by active policy exception(s).", "dim", color)
+        )
     skipped = [flag for flag in ("--assignments", "--deep") if not getattr(args, flag[2:])]
     if skipped:
         note = f"\nSome checks were skipped. Add {' and '.join(skipped)} to run them (extra requests)."
@@ -821,6 +858,9 @@ def precheck(args):
     """Validate local options before authentication or any Graph request."""
     if args.command == "create" and not (args.reviewer or args.reviewer_group):
         raise ReviewError("Specify at least one --reviewer or --reviewer-group UUID.")
+    policy_path = getattr(args, "policy", None)
+    if policy_path:
+        load_policy(policy_path)
     days = getattr(args, "days", None)
     if days is not None and not 1 <= days <= 1095:
         raise ReviewError("--days must be between 1 and 1095.")
@@ -830,9 +870,9 @@ def precheck(args):
     out = getattr(args, "out", None)
     if not out or args.command == "report":  # report derives its file name and checks it itself
         return
-    formatted = any(getattr(args, flag, False) for flag in ("json", "csv", "md"))
+    formatted = any(getattr(args, flag, False) for flag in ("json", "csv", "md", "sarif"))
     if args.command != "snapshot" and not formatted:
-        raise ReviewError("Use --out together with --json, --csv or --md.")
+        raise ReviewError("Use --out together with --json, --csv, --md or --sarif.")
     refuse_existing(out, getattr(args, "force", False))
 
 
@@ -919,12 +959,13 @@ def show_suggestions(args, client, color):
 
 def baseline(args, client, tenant):
     data = snapshot(client, assignments=args.assignments, eligible=args.eligible, deep=args.deep)
+    findings, _ = evaluate_findings(data, args)
     return {
         "format": "entra-access-review-snapshot/1",
         "tenant": tenant,
         "taken": today(args),
         "data": data,
-        "findings": audit(data, today(args)),
+        "findings": findings,
     }
 
 
@@ -1157,7 +1198,7 @@ def write_report(args, client, tenant, color, opener=None):
     data = snapshot(client, assignments=args.assignments, eligible=args.eligible, deep=args.deep)
     generated = "2026-10-17" if args.demo else datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     build = markdown_report if kind == "md" else html_report
-    findings = audit(data, today(args))
+    findings, _ = evaluate_findings(data, args)
     options = {}
     if kind == "html":
         options = {"today": today(args), "days": args.days, "history": history}
@@ -1316,7 +1357,8 @@ def main(argv=None, *, client=None, input_fn=input):
             if args.json:
                 print(safe_json(data))
             else:
-                show_overview(data, color, args.demo, audit(data, today(args)))
+                findings, _ = evaluate_findings(data, args)
+                show_overview(data, color, args.demo, findings)
         elif args.command == "roles":
             rows = client.roles()
             if args.search:
@@ -1405,7 +1447,7 @@ def main(argv=None, *, client=None, input_fn=input):
         elif args.command == "audit" and args.checks:
             show_checks(args, color)
         elif args.command == "audit":
-            return show_audit(args, client, color)
+            return show_audit(args, client, tenant, color)
         elif args.command == "role":
             show_role(args, client, color)
         elif args.command == "reviewers":

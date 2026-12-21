@@ -603,3 +603,140 @@ def test_update_remind_and_stop_lifecycle(capsys):
     session.request.side_effect = [req.Timeout("boom")]
     with pytest.raises(ReviewError, match="Outcome unknown"):
         gc.request("PATCH", f"{DEFINITIONS}/{REVIEW}", {"displayName": "X"})
+
+
+def test_policy_toml_json_elevation_suppression_and_expiry(capsys, tmp_path):
+    from policy import apply_policy, load_policy
+
+    # Example policy.toml works out of the box against demo
+    assert main(["--demo", "audit", "--assignments", "--deep", "--policy", "examples/policy.toml"]) == 0
+    out = capsys.readouterr().out
+    assert "[Critical role]" in out
+    assert "suppressed by active policy exception" in out
+
+    # JSON policy with critical role (elevates medium/low -> high), active exception, and expired exception
+    pol_file = tmp_path / "policy.json"
+    pol_file.write_text(
+        json.dumps(
+            {
+                "critical_roles": ["Demo Helpdesk Administrator", "22222222-2222-4222-8222-222222222222"],
+                "exceptions": [
+                    {
+                        "code": "unreviewed-role",
+                        "subject": "*",
+                        "reason": "Tracked in Q4 rollout",
+                        "expires": "2026-12-31",
+                    },
+                    {
+                        "code": "default-decision",
+                        "subject": "33333333-3333-4333-8333-333333333335",
+                        "reason": "Temporary exception",
+                        "expires": "2026-01-01",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert main(["--demo", "audit", "--policy", str(pol_file), "--json"]) == 0
+    findings = json.loads(capsys.readouterr().out)
+    codes = {f["code"] for f in findings}
+    # Active wildcard exception suppressed unreviewed-role
+    assert "unreviewed-role" not in codes
+    # Expired exception did NOT suppress default-decision and emitted expired-exception
+    assert "default-decision" in codes
+    assert "expired-exception" in codes
+    # Critical role 2222... elevated review 3333...33's single-reviewer (low -> high)
+    sr = next(f for f in findings if f["code"] == "single-reviewer")
+    assert sr["severity"] == "high" and sr["critical"] is True and "[Critical role]" in sr["detail"]
+
+    # Policy works with overview, report, snapshot, and diff
+    assert main(["--demo", "overview", "--policy", str(pol_file)]) == 0
+    capsys.readouterr()
+    snap = tmp_path / "snap.json"
+    assert main(["--demo", "snapshot", "--policy", str(pol_file), "--out", str(snap)]) == 0
+    capsys.readouterr()
+    assert "expired-exception" in snap.read_text(encoding="utf-8")
+    rep = tmp_path / "rep.html"
+    assert main(["--demo", "report", "--policy", str(pol_file), "--out", str(rep)]) == 0
+    capsys.readouterr()
+    assert "[Critical role]" in rep.read_text(encoding="utf-8")
+
+    # apply_policy with None is a no-op
+    assert apply_policy([{"code": "x"}], {}, None, "2026-10-17") == ([{"code": "x"}], [])
+
+    # Validation errors on bad policy files
+    for idx, content in enumerate(
+        [
+            "not valid = [toml",
+            'unknown_key = ["x"]',
+            'critical_roles = [""]',
+            "exceptions = 'not-a-list'",
+            "exceptions = ['not-a-dict']",
+            '[[exceptions]]\ncode = "unknown-code"\nsubject = "*"\nreason = "r"\nexpires = "2027-01-01"',
+            '[[exceptions]]\ncode = "single-reviewer"\nsubject = ""\nreason = "r"\nexpires = "2027-01-01"',
+            '[[exceptions]]\ncode = "single-reviewer"\nsubject = "*"\nreason = ""\nexpires = "2027-01-01"',
+            '[[exceptions]]\ncode = "single-reviewer"\nsubject = "*"\nreason = "r"\nexpires = "2027-99-99"',
+            '[[exceptions]]\ncode = "single-reviewer"\nsubject = "*"\nreason = "r"\nexpires = "2027-01-01"\nextra = 1',
+        ]
+    ):
+        bad = tmp_path / f"bad_{idx}.toml"
+        bad.write_text(content, encoding="utf-8")
+        with pytest.raises(ReviewError):
+            load_policy(bad)
+    # TOML native date value is accepted
+    native_date = tmp_path / "native.toml"
+    native_date.write_text(
+        '[[exceptions]]\ncode = "single-reviewer"\nsubject = "*"\nreason = "ok"\nexpires = 2027-05-01\n',
+        encoding="utf-8",
+    )
+    assert load_policy(native_date)["exceptions"][0]["expires"] == "2027-05-01"
+
+    bad_json_root = tmp_path / "arr.json"
+    bad_json_root.write_text("[]", encoding="utf-8")
+    with pytest.raises(ReviewError, match="top level"):
+        load_policy(bad_json_root)
+    big = tmp_path / "big.toml"
+    big.write_bytes(b" " * 1_100_000)
+    with pytest.raises(ReviewError, match="too large"):
+        load_policy(big)
+    with pytest.raises(ReviewError, match="Could not read"):
+        load_policy(tmp_path / "missing.toml")
+
+
+def test_sarif_export_stdout_file_and_fail_on(capsys, tmp_path):
+    assert (
+        main(
+            [
+                "--demo",
+                "audit",
+                "--assignments",
+                "--deep",
+                "--policy",
+                "examples/policy.toml",
+                "--sarif",
+                "--fail-on",
+                "high",
+            ]
+        )
+        == 2
+    )
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["version"] == "2.1.0"
+    assert doc["$schema"].endswith("sarif-2.1.0.json")
+    run = doc["runs"][0]
+    assert run["tool"]["driver"]["name"] == "EntraIDAccessReviewTool"
+    assert len(run["tool"]["driver"]["rules"]) >= 13
+    assert run["properties"]["tenant"] == "DEMO — fictional tenant"
+    assert any(r["level"] == "error" for r in run["results"])
+    assert any(r["properties"].get("critical") for r in run["results"])
+    assert all("primaryLocationLineHash" in r["partialFingerprints"] for r in run["results"])
+
+    # Writing SARIF to --out file with no-clobber protection
+    out_file = tmp_path / "audit.sarif"
+    assert main(["--demo", "audit", "--sarif", "--out", str(out_file)]) == 0
+    assert "Wrote" in capsys.readouterr().err
+    saved = json.loads(out_file.read_text(encoding="utf-8"))
+    assert saved["version"] == "2.1.0"
+    assert main(["--demo", "audit", "--sarif", "--out", str(out_file)]) == 1
+    assert "already exists" in capsys.readouterr().err
