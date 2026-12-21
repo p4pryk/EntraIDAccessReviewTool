@@ -442,8 +442,13 @@ class GraphClient:
                 if attempt < 2:
                     self._sleep(retry_delay(response.headers.get("Retry-After"), attempt))
                     continue
-            expected = {"GET": 200, "POST": 201, "DELETE": 204}[method]
-            if response.status_code != expected:
+            expected = {
+                "GET": (200,),
+                "POST": (200, 201, 204),
+                "PATCH": (200, 204),
+                "DELETE": (204,),
+            }[method]
+            if response.status_code not in expected:
                 hint = {
                     401: "Token expired or invalid.",
                     403: "Check application permissions, consent and licensing.",
@@ -453,7 +458,7 @@ class GraphClient:
                 if method != "GET" and response.status_code >= 500:
                     hint = "Outcome unknown; inspect reviews before trying again."
                 raise ReviewError(f"Graph HTTP {response.status_code}. {hint}")
-            if expected == 204:
+            if response.status_code == 204:
                 return None
             try:
                 result = response.json()
@@ -525,6 +530,35 @@ class GraphClient:
 LONGEST_REVIEW = {"once": 180, "weekly": 6, "monthly": 27, "quarterly": 89, "halfyearly": 180}
 
 
+def _validate_title(title):
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 120:
+        raise ReviewError("Review name must contain 1–120 characters.")
+    if any(ord(c) < 32 or ord(c) == 127 for c in title):
+        raise ReviewError("Review name must not contain control characters.")
+    return title.strip()
+
+
+def _build_reviewers(reviewer_ids=None, reviewer_groups=None):
+    raw_users = list(reviewer_ids or [])
+    raw_groups = list(reviewer_groups or [])
+    if not (raw_users or raw_groups) or len(raw_users) + len(raw_groups) > 10:
+        raise ReviewError("Specify 1–10 explicit reviewer user or group UUIDs.")
+    users = list(dict.fromkeys(guid(r) for r in raw_users))
+    groups = list(dict.fromkeys(guid(g) for g in raw_groups))
+    return [{"query": f"/users/{u}", "queryType": "MicrosoftGraph"} for u in users] + [
+        {"query": f"/groups/{g}/transitiveMembers/microsoft.graph.user", "queryType": "MicrosoftGraph"}
+        for g in groups
+    ]
+
+
+def _build_fallback_reviewers(fallback_ids):
+    raw = list(fallback_ids or [])
+    if not raw or len(raw) > 10:
+        raise ReviewError("Specify 1–10 explicit fallback reviewer user UUIDs.")
+    users = list(dict.fromkeys(guid(r) for r in raw))
+    return [{"query": f"/users/{u}", "queryType": "MicrosoftGraph"} for u in users]
+
+
 def build_payload(
     role,
     reviewer_ids,
@@ -536,20 +570,16 @@ def build_payload(
     end=None,
     title=None,
     notify=False,
+    reviewer_groups=None,
+    fallback_reviewers=None,
 ):
     role_id = guid(role["id"])
     name = role.get("displayName")
     if not isinstance(name, str) or not 1 <= len(name) <= 120:
         raise ReviewError("Role name must contain 1–120 characters.")
-    if not reviewer_ids or len(reviewer_ids) > 10:
-        raise ReviewError("Specify 1–10 explicit reviewer user UUIDs.")
-    reviewers = list(dict.fromkeys(guid(r) for r in reviewer_ids))
-    custom = title
-    if custom is not None and (not isinstance(custom, str) or not 1 <= len(custom.strip()) <= 120):
-        raise ReviewError("Review name must contain 1–120 characters.")
-    if custom is not None and any(ord(c) < 32 or ord(c) == 127 for c in custom):
-        raise ReviewError("Review name must not contain control characters.")
-    custom = custom.strip() if custom is not None else None
+    reviewers_list = _build_reviewers(reviewer_ids, reviewer_groups)
+    fallback_list = _build_fallback_reviewers(fallback_reviewers) if fallback_reviewers else None
+    custom = _validate_title(title) if title is not None else None
     try:
         start_date = date.fromisoformat(start)
         if start_date.isoformat() != start:
@@ -604,7 +634,7 @@ def build_payload(
             "interval": {"monthly": 1, "quarterly": 3, "halfyearly": 6}[frequency],
             "dayOfMonth": start_date.day,
         }
-    return {
+    payload = {
         "displayName": title,
         "descriptionForAdmins": f"Review {assignment} user assignments to {name}.",
         "descriptionForReviewers": f"Validate continued need for {name} access.",
@@ -613,7 +643,7 @@ def build_payload(
             "query": query,
             "queryType": "MicrosoftGraph",
         },
-        "reviewers": [{"query": f"/users/{r}", "queryType": "MicrosoftGraph"} for r in reviewers],
+        "reviewers": reviewers_list,
         "settings": {
             "mailNotificationsEnabled": bool(notify),
             "reminderNotificationsEnabled": bool(notify),
@@ -633,6 +663,9 @@ def build_payload(
             },
         },
     }
+    if fallback_list is not None:
+        payload["fallbackReviewers"] = fallback_list
+    return payload
 
 
 def schedule_label(review):
@@ -700,6 +733,112 @@ def create_plan(client, tenant, role_id, reviewers, frequency, start, assignment
     return {"tenant": tenant, "method": "POST", "path": DEFINITIONS, "payload": payload}
 
 
+def update_plan(
+    client,
+    tenant,
+    review_id,
+    *,
+    reviewers=None,
+    reviewer_groups=None,
+    fallback_reviewers=None,
+    title=None,
+    duration=None,
+    notify=None,
+):
+    """Build a PATCH preview for updating an existing review definition in place."""
+    review_id = guid(review_id)
+    review = client.request("GET", f"{DEFINITIONS}/{review_id}")
+    if guid(review.get("id")) != review_id:
+        raise ReviewError("Graph returned a different review.")
+    payload = {}
+    if reviewers or reviewer_groups:
+        payload["reviewers"] = _build_reviewers(reviewers, reviewer_groups)
+    if fallback_reviewers:
+        payload["fallbackReviewers"] = _build_fallback_reviewers(fallback_reviewers)
+    if title is not None:
+        payload["displayName"] = _validate_title(title)
+    settings = {}
+    if duration is not None:
+        if isinstance(duration, bool) or not isinstance(duration, int) or not 1 <= duration <= 180:
+            raise ReviewError("Review duration must be a whole number of days between 1 and 180.")
+        settings["instanceDurationInDays"] = duration
+    if notify is not None:
+        settings["mailNotificationsEnabled"] = bool(notify)
+        settings["reminderNotificationsEnabled"] = bool(notify)
+    if settings:
+        payload["settings"] = settings
+    if not payload:
+        raise ReviewError(
+            "Specify at least one change: --reviewer, --reviewer-group, --fallback-reviewer, "
+            "--name, --duration, --notify, or --no-notify."
+        )
+    return {
+        "tenant": tenant,
+        "method": "PATCH",
+        "path": f"{DEFINITIONS}/{review_id}",
+        "payload": payload,
+        "target": review,
+    }
+
+
+def _open_instance(client, review_id, instance_id=None):
+    review_id = guid(review_id)
+    review = client.details(review_id)
+    if guid(review.get("id")) != review_id:
+        raise ReviewError("Graph returned a different review.")
+    instances = review.get("instances") or []
+    if instance_id is not None:
+        wanted = guid(instance_id)
+        instance = next((i for i in instances if str(i.get("id", "")).lower() == wanted), None)
+    else:
+        dated = [i for i in instances if isinstance(i.get("startDateTime"), str)]
+        instance = (
+            max(dated, key=lambda i: i["startDateTime"]) if dated else (instances[-1] if instances else None)
+        )
+    if instance is None:
+        raise ReviewError("This review has no matching instance.")
+    if str(instance.get("status")) != "InProgress":
+        raise ReviewError(f"Instance status is '{instance.get('status', '-')}', not InProgress.")
+    return review, instance, guid(instance.get("id"))
+
+
+def remind_plan(client, tenant, review_id, instance_id=None):
+    """Build a preview for sending a reminder email to reviewers of an InProgress instance."""
+    review, instance, inst_id = _open_instance(client, review_id, instance_id)
+    return {
+        "tenant": tenant,
+        "method": "POST",
+        "action": "sendReminder",
+        "path": f"{DEFINITIONS}/{guid(review_id)}/instances/{inst_id}/sendReminder",
+        "target": {
+            "reviewId": guid(review_id),
+            "displayName": review.get("displayName"),
+            "instanceId": inst_id,
+            "status": instance.get("status"),
+            "endDateTime": instance.get("endDateTime"),
+            "reviewers": len(review.get("reviewers") or []),
+        },
+    }
+
+
+def stop_plan(client, tenant, review_id, instance_id=None):
+    """Build a preview for stopping an InProgress review instance early."""
+    review, instance, inst_id = _open_instance(client, review_id, instance_id)
+    return {
+        "tenant": tenant,
+        "method": "POST",
+        "action": "stop",
+        "path": f"{DEFINITIONS}/{guid(review_id)}/instances/{inst_id}/stop",
+        "target": {
+            "reviewId": guid(review_id),
+            "displayName": review.get("displayName"),
+            "instanceId": inst_id,
+            "status": instance.get("status"),
+            "endDateTime": instance.get("endDateTime"),
+        },
+    }
+
+
 def delete_plan(client, tenant, review_id):
     review_id = guid(review_id)
     review = client.request("GET", f"{DEFINITIONS}/{review_id}")
@@ -717,10 +856,16 @@ def apply_plan(client, plan, phrase):
     """Apply the in-memory preview only, never an imported arbitrary JSON plan."""
     if phrase != confirmation(plan):
         raise ReviewError("Confirmation did not match. No change sent.")
-    if plan["method"] == "DELETE":
+    if plan["method"] in ("DELETE", "PATCH"):
         current = client.request("GET", plan["path"])
         if current != plan["target"]:
             raise ReviewError("Review changed since preview. Generate a new plan.")
+    elif plan.get("action") in ("sendReminder", "stop"):
+        target = plan["target"]
+        instances = client.instances(target["reviewId"])
+        current = next((i for i in instances if str(i.get("id", "")).lower() == target["instanceId"]), None)
+        if not current or str(current.get("status")) != "InProgress":
+            raise ReviewError("Instance changed since preview. Generate a new plan.")
     return client.request(plan["method"], plan["path"], plan.get("payload"))
 
 
@@ -733,8 +878,6 @@ class DemoClient(GraphClient):
     """Deterministic in-memory fixture. No HTTP session or credentials."""
 
     def __init__(self):
-        from pathlib import Path
-
         fixture = Path(__file__).with_name("examples") / "demo.json"
         self.data = json.loads(fixture.read_text(encoding="utf-8"))
         self.created = 0
@@ -767,6 +910,16 @@ class DemoClient(GraphClient):
                 self.data["reviews"].append(row)
                 return copy.deepcopy(row)
             return {"value": copy.deepcopy(self.data["reviews"])}
+        elif path.endswith(("/sendReminder", "/stop")) and method == "POST":
+            parts = path.split("/")
+            review_id, instance_id, action = parts[-4], parts[-2], parts[-1]
+            instances = self.data.get("instances", {}).get(review_id, [])
+            inst = next((i for i in instances if i.get("id") == instance_id), None)
+            if inst is None:
+                raise ReviewError("Graph HTTP 404. Resource not found.")
+            if action == "stop":
+                inst["status"] = "Completed"
+            return None
         elif path.endswith("/decisions") and method == "GET":
             instance_id = path.rsplit("/", 2)[-2]
             return {"value": copy.deepcopy(self.data.get("decisions", {}).get(instance_id, []))}
@@ -778,6 +931,12 @@ class DemoClient(GraphClient):
         row = next((r for r in rows if r["id"] == path.rsplit("/", 1)[-1]), None)
         if row is None:
             raise ReviewError("Graph HTTP 404. Resource not found.")
+        if method == "PATCH":
+            patch = copy.deepcopy(payload or {})
+            if "settings" in patch and isinstance(row.get("settings"), dict):
+                row["settings"].update(patch.pop("settings"))
+            row.update(patch)
+            return copy.deepcopy(row)
         if method == "DELETE":
             rows.remove(row)
             return None

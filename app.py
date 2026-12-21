@@ -24,11 +24,14 @@ from entra_access_review import (
     env_guid,
     get_token,
     guid,
+    remind_plan,
     reviews_for_role,
     role_kind,
     safe_json,
     scope_text,
     schedule_label,
+    stop_plan,
+    update_plan,
 )
 from audit import CHECKS, SEVERITIES, audit, compare, reviewer_ids, reviewer_load, select, trend, worst
 from schedule import lane, ruler, upcoming
@@ -204,10 +207,21 @@ def parser():
     create.add_argument("--role", required=True, type=guid)
     create.add_argument(
         "--reviewer",
-        required=True,
         action="append",
         type=guid,
-        help="User UUID; repeat for multiple reviewers",
+        help="Reviewer user UUID; repeat for multiple reviewers",
+    )
+    create.add_argument(
+        "--reviewer-group",
+        action="append",
+        type=guid,
+        help="Reviewer group UUID (transitive user members); repeatable",
+    )
+    create.add_argument(
+        "--fallback-reviewer",
+        action="append",
+        type=guid,
+        help="Fallback reviewer user UUID when primary reviewers cannot decide; repeatable",
     )
     create.add_argument("--assignment", choices=("all", "active", "eligible"), default="all")
     create.add_argument(
@@ -220,9 +234,35 @@ def parser():
     create.add_argument(
         "--notify", action="store_true", help="Email reviewers at start and send reminders (default: off)"
     )
+    update = commands.add_parser(
+        "update", help="Preview an in-place PATCH of ONE review definition; dry-run by default"
+    )
+    update.add_argument("review_id", type=guid)
+    update.add_argument("--reviewer", action="append", type=guid, help="Replace reviewers with user UUID(s)")
+    update.add_argument(
+        "--reviewer-group", action="append", type=guid, help="Replace reviewers with group UUID(s)"
+    )
+    update.add_argument(
+        "--fallback-reviewer", action="append", type=guid, help="Replace fallback reviewer user UUID(s)"
+    )
+    update.add_argument("--name", help="New review display name")
+    update.add_argument("--duration", type=int, metavar="DAYS", help="New instance duration in days (1-180)")
+    mail = update.add_mutually_exclusive_group()
+    mail.add_argument("--notify", dest="notify", action="store_true", default=None, help="Enable emails")
+    mail.add_argument("--no-notify", dest="notify", action="store_false", help="Disable emails")
+    remind = commands.add_parser(
+        "remind", help="Preview sending a reminder for an InProgress review instance; dry-run by default"
+    )
+    remind.add_argument("review_id", type=guid)
+    remind.add_argument("--instance", type=guid, help="Instance UUID; defaults to the latest instance")
+    stop = commands.add_parser(
+        "stop", help="Preview stopping an InProgress review instance early; dry-run by default"
+    )
+    stop.add_argument("review_id", type=guid)
+    stop.add_argument("--instance", type=guid, help="Instance UUID; defaults to the latest instance")
     delete = commands.add_parser("delete", help="Preview deletion of ONE entire review series")
     delete.add_argument("review_id", type=guid)
-    for command in (create, delete):
+    for command in (create, update, remind, stop, delete):
         mode = command.add_mutually_exclusive_group()
         mode.add_argument("--apply", action="store_true", help="Require typed confirmation after preview")
         mode.add_argument("--dry-run", action="store_true", help="Explicitly preview only (the default)")
@@ -379,11 +419,38 @@ def review_details(review, color):
 
 
 def plan_summary(plan, color=False, existing=None):
-    payload = plan.get("payload", plan.get("target", {}))
-    field("Target", text(payload.get("displayName", "Unnamed review")), color, "bold")
+    target = plan.get("target") or {}
+    payload = plan.get("payload") or {}
+    heading = target.get("displayName") or payload.get("displayName") or "Unnamed review"
+    field("Target", text(heading), color, "bold")
     field("Tenant", plan["tenant"], color)  # local value: a validated UUID or the demo label
     if plan["method"] == "DELETE":
         field("Effect", "Delete the entire review series and its definition.", color, "red")
+    elif plan["method"] == "PATCH":
+        field(
+            "Effect",
+            "Update the existing review definition in place (keeps series history).",
+            color,
+            "yellow",
+        )
+        changed = ", ".join(sorted(payload))
+        field("Fields", text(changed), color)
+        if "reviewers" in payload:
+            users = sum(str(r.get("query", "")).startswith("/users/") for r in payload["reviewers"])
+            groups = len(payload["reviewers"]) - users
+            parts = ([f"{users} user(s)"] if users else []) + ([f"{groups} group(s)"] if groups else [])
+            field("Reviewers", ", ".join(parts), color)
+        if "fallbackReviewers" in payload:
+            field("Fallback", f"{len(payload['fallbackReviewers'])} explicit user(s)", color)
+    elif plan.get("action") == "sendReminder":
+        field("Effect", "Send reminder emails to reviewers for this InProgress instance.", color, "cyan")
+        field("Instance", text(target.get("instanceId", "-")), color)
+        field("Ends", day(target.get("endDateTime")), color)
+        field("Reviewers", f"{target.get('reviewers', 0)} configured reviewer entry(ies)", color)
+    elif plan.get("action") == "stop":
+        field("Effect", "Stop this InProgress review instance early.", color, "yellow")
+        field("Instance", text(target.get("instanceId", "-")), color)
+        field("Ends", day(target.get("endDateTime")), color)
     else:
         settings = payload["settings"]
         recurrence = settings["recurrence"]
@@ -402,7 +469,17 @@ def plan_summary(plan, color=False, existing=None):
                 "yellow",
             )
         field("Duration", f"{settings['instanceDurationInDays']} days per review", color)
-        field("Reviewers", f"{len(payload['reviewers'])} explicit user(s)", color)
+        users = sum(str(r.get("query", "")).startswith("/users/") for r in payload["reviewers"])
+        groups = len(payload["reviewers"]) - users
+        if groups == 0:
+            rev_label = f"{users} explicit user(s)"
+        elif users == 0:
+            rev_label = f"{groups} explicit group(s)"
+        else:
+            rev_label = f"{users} explicit user(s), {groups} group(s)"
+        field("Reviewers", rev_label, color)
+        if "fallbackReviewers" in payload:
+            field("Fallback", f"{len(payload['fallbackReviewers'])} explicit user(s)", color)
         email = "ON" if settings["mailNotificationsEnabled"] else "OFF"
         field("Safeguards", f"Auto-apply OFF / default decision OFF / email {email}", color, "green")
         if existing is None:
@@ -742,6 +819,8 @@ def show_audit(args, client, color):
 
 def precheck(args):
     """Validate local options before authentication or any Graph request."""
+    if args.command == "create" and not (args.reviewer or args.reviewer_group):
+        raise ReviewError("Specify at least one --reviewer or --reviewer-group UUID.")
     days = getattr(args, "days", None)
     if days is not None and not 1 <= days <= 1095:
         raise ReviewError("--days must be between 1 and 1095.")
@@ -1107,6 +1186,13 @@ def write_report(args, client, tenant, color, opener=None):
 
 def change(args, client, tenant, color, input_fn):
     existing = []
+    titles = {
+        "create": "create one review",
+        "update": "update review definition",
+        "remind": "send reminder to reviewers",
+        "stop": "stop active review instance",
+        "delete": "delete entire review series",
+    }
     if args.command == "create":
         start = args.start or today(args)
         try:
@@ -1129,16 +1215,33 @@ def change(args, client, tenant, color, input_fn):
             end=args.end,
             title=args.name,
             notify=args.notify,
+            reviewer_groups=args.reviewer_group,
+            fallback_reviewers=args.fallback_reviewer,
         )
         try:
             existing = reviews_for_role(client.reviews(), args.role)
         except ReviewError:
             # A role-only reader may preview; the duplicate check is advisory.
             existing = None
+    elif args.command == "update":
+        plan = update_plan(
+            client,
+            tenant,
+            args.review_id,
+            reviewers=args.reviewer,
+            reviewer_groups=args.reviewer_group,
+            fallback_reviewers=args.fallback_reviewer,
+            title=args.name,
+            duration=args.duration,
+            notify=args.notify,
+        )
+    elif args.command == "remind":
+        plan = remind_plan(client, tenant, args.review_id, args.instance)
+    elif args.command == "stop":
+        plan = stop_plan(client, tenant, args.review_id, args.instance)
     else:
         plan = delete_plan(client, tenant, args.review_id)
-    title = "create one review" if args.command == "create" else "delete entire review series"
-    print(paint("CHANGE PREVIEW — " + title, "bold", color))
+    print(paint("CHANGE PREVIEW — " + titles[args.command], "bold", color))
     plan_summary(plan, color, existing)
     print(safe_json(plan))
     if not args.apply:
@@ -1326,7 +1429,7 @@ def main(argv=None, *, client=None, input_fn=input):
             show_decisions(args, client, color)
         elif args.command == "report":
             write_report(args, client, tenant, color)
-        elif args.command in ("create", "delete"):
+        elif args.command in ("create", "update", "remind", "stop", "delete"):
             change(args, client, tenant, color, input_fn)
         else:  # pragma: no cover - a command added to the parser without a handler
             raise ReviewError("This command is not implemented.")

@@ -420,3 +420,186 @@ def test_device_code_authentication_and_cli_flags(monkeypatch, capsys):
     assert fake_tok.call_args.kwargs["cloud"] == "usgov"
     assert fake_tok.call_args.kwargs["auth"] == "device-code"
     assert "https://graph.microsoft.us/AccessReview.Read.All" in fake_tok.call_args.kwargs["scopes"]
+
+
+def test_create_with_reviewer_groups_and_fallback_reviewers(capsys):
+    from entra_access_review import build_payload
+
+    group = "dddddddd-0000-4000-8000-dddddddddddd"
+    fallback = "55555555-5555-4555-8555-555555555555"
+
+    # Group-only review + fallback reviewer
+    payload = build_payload(
+        {"id": ROLE, "displayName": "Role"},
+        None,
+        "quarterly",
+        "2026-10-17",
+        reviewer_groups=[group],
+        fallback_reviewers=[fallback],
+    )
+    assert payload["reviewers"] == [
+        {"query": f"/groups/{group}/transitiveMembers/microsoft.graph.user", "queryType": "MicrosoftGraph"}
+    ]
+    assert payload["fallbackReviewers"] == [{"query": f"/users/{fallback}", "queryType": "MicrosoftGraph"}]
+
+    # CLI dry-run with group only and mixed user + group + fallback
+    assert (
+        main(["--demo", "create", "--role", ROLE, "--reviewer-group", group, "--fallback-reviewer", fallback])
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "1 explicit group(s)" in out and "Fallback" in out
+
+    assert (
+        main(
+            [
+                "--demo",
+                "create",
+                "--role",
+                ROLE,
+                "--reviewer",
+                REVIEWER,
+                "--reviewer-group",
+                group,
+            ]
+        )
+        == 0
+    )
+    assert "1 explicit user(s), 1 group(s)" in capsys.readouterr().out
+
+    # Missing both --reviewer and --reviewer-group fails before Graph
+    assert main(["--demo", "create", "--role", ROLE]) == 1
+    assert "--reviewer-group" in capsys.readouterr().err
+
+    with pytest.raises(ReviewError, match="1–10"):
+        build_payload(
+            {"id": ROLE, "displayName": "Role"},
+            [REVIEWER] * 6,
+            "once",
+            "2026-10-17",
+            reviewer_groups=[group] * 5,
+        )
+    with pytest.raises(ReviewError, match="fallback"):
+        build_payload(
+            {"id": ROLE, "displayName": "Role"},
+            [REVIEWER],
+            "once",
+            "2026-10-17",
+            fallback_reviewers=[fallback] * 11,
+        )
+
+
+def test_update_remind_and_stop_lifecycle(capsys):
+    import requests as req
+
+    from entra_access_review import apply_plan, confirmation, remind_plan, stop_plan, update_plan
+
+    client = DemoClient()
+    second = "55555555-5555-4555-8555-555555555555"
+    group = "dddddddd-0000-4000-8000-dddddddddddd"
+
+    # Empty update refused
+    assert main(["--demo", "update", REVIEW], client=client) == 1
+    assert "at least one change" in capsys.readouterr().err
+    with pytest.raises(ReviewError, match="1 and 180"):
+        update_plan(client, "demo", REVIEW, duration=0)
+
+    # Dry run update
+    args = [
+        "--demo",
+        "update",
+        REVIEW,
+        "--reviewer",
+        REVIEWER,
+        "--reviewer",
+        second,
+        "--reviewer-group",
+        group,
+        "--fallback-reviewer",
+        second,
+        "--name",
+        "Demo updated quarterly",
+        "--duration",
+        "10",
+        "--notify",
+    ]
+    assert main(args, client=client) == 0
+    out = capsys.readouterr().out
+    assert "CHANGE PREVIEW — update review definition" in out
+    assert "DRY RUN" in out
+    assert client.data["reviews"][0]["displayName"] == "Demo quarterly access review"
+
+    # Apply update with exact confirmation
+    plan = update_plan(
+        client,
+        "DEMO — fictional tenant",
+        REVIEW,
+        reviewers=[REVIEWER, second],
+        reviewer_groups=[group],
+        fallback_reviewers=[second],
+        title="Demo updated quarterly",
+        duration=10,
+        notify=True,
+    )
+    assert main(args + ["--apply"], client=client, input_fn=lambda _: confirmation(plan)) == 0
+    out = capsys.readouterr().out
+    assert "simulated change" in out
+    assert client.data["reviews"][0]["displayName"] == "Demo updated quarterly"
+    assert client.data["reviews"][0]["settings"]["instanceDurationInDays"] == 10
+    assert client.data["reviews"][0]["settings"]["mailNotificationsEnabled"] is True
+    assert len(client.data["reviews"][0]["reviewers"]) == 3
+
+    # Stale PATCH plan refused if review changed between preview and apply
+    stale = update_plan(client, "demo", REVIEW, notify=False)
+    client.data["reviews"][0]["displayName"] = "Drifted"
+    with pytest.raises(ReviewError, match="changed since preview"):
+        apply_plan(client, stale, confirmation(stale))
+
+    # Remind: dry run and apply
+    assert main(["--demo", "remind", REVIEW], client=client) == 0
+    out = capsys.readouterr().out
+    assert "CHANGE PREVIEW — send reminder to reviewers" in out and "DRY RUN" in out
+    rplan = remind_plan(client, "DEMO — fictional tenant", REVIEW)
+    assert (
+        main(["--demo", "remind", REVIEW, "--apply"], client=client, input_fn=lambda _: confirmation(rplan))
+        == 0
+    )
+    assert "simulated change" in capsys.readouterr().out
+
+    # Remind on Completed review fails
+    assert main(["--demo", "remind", "33333333-3333-4333-8333-333333333334"], client=client) == 1
+    assert "not InProgress" in capsys.readouterr().err
+    # Remind on review with no instances fails
+    assert main(["--demo", "remind", "33333333-3333-4333-8333-333333333335"], client=client) == 1
+    assert "no matching instance" in capsys.readouterr().err
+
+    # Stop: dry run, stale check, apply, and verify instance transitions to Completed
+    inst_id = "aaaaaaaa-aaaa-4aaa-8aaa-000000000002"
+    assert main(["--demo", "stop", REVIEW, "--instance", inst_id], client=client) == 0
+    assert "stop active review instance" in capsys.readouterr().out
+    splan = stop_plan(client, "DEMO — fictional tenant", REVIEW, inst_id)
+    assert (
+        main(
+            ["--demo", "stop", REVIEW, "--instance", inst_id, "--apply"],
+            client=client,
+            input_fn=lambda _: confirmation(splan),
+        )
+        == 0
+    )
+    assert client.data["instances"][REVIEW][-1]["status"] == "Completed"
+    # Re-applying stale stop plan now fails because instance is no longer InProgress
+    with pytest.raises(ReviewError, match="Instance changed"):
+        apply_plan(client, splan, confirmation(splan))
+
+    # GraphClient PATCH 204 and non-replay on 503/Timeout
+    session = Mock()
+    session.request.return_value = response(204)
+    gc = GraphClient("tok", session=session, sleep=Mock())
+    assert gc.request("PATCH", f"{DEFINITIONS}/{REVIEW}", {"displayName": "X"}) is None
+    assert gc.request("POST", f"{DEFINITIONS}/{REVIEW}/instances/{inst_id}/sendReminder") is None
+    session.request.side_effect = [response(503)]
+    with pytest.raises(ReviewError, match="Outcome unknown"):
+        gc.request("PATCH", f"{DEFINITIONS}/{REVIEW}", {"displayName": "X"})
+    session.request.side_effect = [req.Timeout("boom")]
+    with pytest.raises(ReviewError, match="Outcome unknown"):
+        gc.request("PATCH", f"{DEFINITIONS}/{REVIEW}", {"displayName": "X"})
