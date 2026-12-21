@@ -86,6 +86,11 @@ def parser():
     assignments.add_argument(
         "--eligible", action="store_true", help="Also include PIM eligible assignments for this role"
     )
+    assignments.add_argument(
+        "--resolve-names",
+        action="store_true",
+        help="Resolve principal names/types via directoryObjects/getByIds (needs User/Group/Directory.Read.All)",
+    )
     reviews = commands.add_parser("reviews", help="List review schedule definitions")
     reviews.add_argument("--status", metavar="STATUS", help="Only this status, e.g. InProgress")
     reviews.add_argument("--role", type=guid, help="Only reviews whose scope names this role UUID")
@@ -151,6 +156,11 @@ def parser():
     dossier = commands.add_parser("role", help="Everything about one role: assignments, reviews, findings")
     dossier.add_argument("role_id", type=guid)
     dossier.add_argument("--eligible", action="store_true", help="Include PIM eligible assignments")
+    dossier.add_argument(
+        "--resolve-names",
+        action="store_true",
+        help="Resolve principal names/types via directoryObjects/getByIds",
+    )
     dossier.add_argument("--deep", action="store_true", help="Add instance and decision checks")
     dossier.add_argument("--json", action="store_true", help="Output JSON only for scripts")
     people = commands.add_parser("reviewers", help="Reviewer workload: reviews, open items, conflicts")
@@ -159,6 +169,11 @@ def parser():
     )
     people.add_argument(
         "--eligible", action="store_true", help="Detect reviewers who hold PIM eligible access to a role"
+    )
+    people.add_argument(
+        "--resolve-names",
+        action="store_true",
+        help="Resolve reviewer display names via directoryObjects/getByIds",
     )
     people.add_argument("--deep", action="store_true", help="Count open decision items and resolve names")
     history = commands.add_parser("trend", help="Coverage and findings over time from saved snapshots")
@@ -623,6 +638,14 @@ def show_checks(args, color):
     emit(args, rows, rows, columns, color, "check")
 
 
+def format_principal(info):
+    if not info:
+        return "-"
+    name = info.get("displayName") or "-"
+    upn = info.get("userPrincipalName") or ""
+    return f"{name} ({upn})" if upn else name
+
+
 def show_role(args, client, color):
     role_id = args.role_id
     role = client.request("GET", f"{ROLES}/{role_id}")
@@ -639,6 +662,7 @@ def show_role(args, client, color):
         if eligible is not None
         else set()
     )
+    resolved = client.resolve_principals(active_principals | elig_principals) if args.resolve_names else {}
     row = {
         "role": role,
         "reviews": matching,
@@ -656,6 +680,8 @@ def show_role(args, client, color):
         extra = {"assignmentList": assigned, "findings": findings, "upcoming": [r["opens"] for r in ahead]}
         if eligible is not None:
             extra["eligibleAssignmentList"] = eligible
+        if args.resolve_names:
+            extra["resolvedPrincipals"] = resolved
         print(safe_json({**data, **extra}))
         return
     reviewers = {user for review in matching for user in reviewer_ids(review)}
@@ -672,12 +698,19 @@ def show_role(args, client, color):
     field("Findings", severity_line(findings, color), color)
     print("\n" + paint(f"DIRECT ASSIGNMENTS ({len(assigned)})", "bold", color))
     shown = [
-        {**a, "note": "also a reviewer of this role" if str(a.get("principalId")) in reviewers else "-"}
+        {
+            **a,
+            "principalName": format_principal(resolved.get(str(a.get("principalId", "")).lower())),
+            "principalType": (resolved.get(str(a.get("principalId", "")).lower()) or {}).get("type", "-"),
+            "note": "also a reviewer of this role" if str(a.get("principalId")) in reviewers else "-",
+        }
         for a in assigned
     ]
-    columns = [
+    columns = (
+        [("PRINCIPAL", "principalName", 34), ("KIND", "principalType", 16)] if args.resolve_names else []
+    ) + [
         ("PRINCIPAL ID", "principalId", 36),
-        ("DIRECTORY SCOPE", "directoryScopeId", 56),
+        ("DIRECTORY SCOPE", "directoryScopeId", 40 if args.resolve_names else 56),
         ("NOTE", "note", 28),
     ]
     table(shown, columns, color=color, noun="assignment")
@@ -686,12 +719,16 @@ def show_role(args, client, color):
         shown_el = [
             {
                 **a,
+                "principalName": format_principal(resolved.get(str(a.get("principalId", "")).lower())),
+                "principalType": (resolved.get(str(a.get("principalId", "")).lower()) or {}).get("type", "-"),
                 "expires": day(a.get("endDateTime")) if a.get("endDateTime") else "permanent",
                 "note": "also a reviewer of this role" if str(a.get("principalId")) in reviewers else "-",
             }
             for a in eligible
         ]
-        el_columns = [
+        el_columns = (
+            [("PRINCIPAL", "principalName", 34), ("KIND", "principalType", 16)] if args.resolve_names else []
+        ) + [
             ("PRINCIPAL ID", "principalId", 36),
             ("DIRECTORY SCOPE", "directoryScopeId", 40),
             ("EXPIRES", "expires", 10),
@@ -725,9 +762,15 @@ def show_reviewers(args, client, color):
     rows = reviewer_load(
         snapshot(client, assignments=args.assignments, eligible=args.eligible, deep=args.deep)
     )
+    if args.resolve_names and rows:
+        resolved = client.resolve_principals([row["id"] for row in rows])
+        for row in rows:
+            info = resolved.get(str(row["id"]).lower())
+            if info:
+                row["name"] = format_principal(info)
     shown = [{**row, "list": ", ".join(str(name) for name in row["reviews"])} for row in rows]
     columns = [
-        ("REVIEWER", "name", 26),
+        ("REVIEWER", "name", 34 if args.resolve_names else 26),
         ("REVIEWER ID", "id", 36),
         ("REVIEWS", "count", 7),
         ("OPEN ITEMS", "open", 10),
@@ -735,7 +778,11 @@ def show_reviewers(args, client, color):
     ]
     if machine(args):
         columns.append(("REVIEW NAMES", "list", 0))
-    note = "Users named directly as reviewers. Names appear only where a decision record carries them."
+    note = (
+        "Users named directly as reviewers; names resolved via directoryObjects/getByIds."
+        if args.resolve_names
+        else "Users named directly as reviewers. Names appear only where a decision record carries them."
+    )
     emit(args, rows, shown, columns, color, "reviewer", note)
     if not machine(args) and not (args.assignments and args.deep):
         print(paint("Add --assignments and --deep for conflicts, open items and names.", "dim", color))
@@ -1416,27 +1463,60 @@ def main(argv=None, *, client=None, input_fn=input):
                 rows = [{**r, "assignmentType": "Active"} for r in active_rows] + [
                     {**r, "assignmentType": "Eligible"} for r in elig_rows
                 ]
-                shown = [
+            else:
+                rows = list(active_rows)
+            resolved = (
+                client.resolve_principals([r.get("principalId") for r in rows]) if args.resolve_names else {}
+            )
+            if args.resolve_names:
+                rows = [
                     {
                         **r,
-                        "expires": day(r.get("endDateTime"))
-                        if r.get("endDateTime")
-                        else ("permanent" if r["assignmentType"] == "Eligible" else "-"),
+                        "principalName": format_principal(
+                            resolved.get(str(r.get("principalId", "")).lower())
+                        ),
+                        "principalType": (resolved.get(str(r.get("principalId", "")).lower()) or {}).get(
+                            "type", "-"
+                        ),
                     }
                     for r in rows
                 ]
+            shown = [
+                {
+                    **r,
+                    "expires": day(r.get("endDateTime"))
+                    if r.get("endDateTime")
+                    else ("permanent" if r.get("assignmentType") == "Eligible" else "-"),
+                }
+                for r in rows
+            ]
+            name_cols = (
+                [("PRINCIPAL", "principalName", 34), ("KIND", "principalType", 16)]
+                if args.resolve_names
+                else []
+            )
+            if args.eligible:
                 columns = [
+                    *name_cols,
                     ("PRINCIPAL ID", "principalId", 36),
                     ("TYPE", "assignmentType", 8),
                     ("EXPIRES", "expires", 10),
                     ("DIRECTORY SCOPE", "directoryScopeId", 44),
                 ]
-                note = "Direct active and PIM eligible assignments; principal names/types are not resolved."
-                emit(args, rows, shown, columns, color, "assignment", note)
+                base = "Direct active and PIM eligible assignments"
             else:
-                columns = [("PRINCIPAL ID", "principalId", 36), ("DIRECTORY SCOPE", "directoryScopeId", 56)]
-                note = "Direct active assignments; principal names/types are not resolved."
-                emit(args, active_rows, active_rows, columns, color, "assignment", note)
+                columns = [
+                    *name_cols,
+                    ("PRINCIPAL ID", "principalId", 36),
+                    ("DIRECTORY SCOPE", "directoryScopeId", 40 if args.resolve_names else 56),
+                ]
+                base = "Direct active assignments"
+            suffix = (
+                "; names resolved via directoryObjects/getByIds."
+                if args.resolve_names
+                else "; principal names/types are not resolved."
+            )
+            emit(args, rows, shown, columns, color, "assignment", base + suffix)
         elif args.command == "details":
             review = client.details(args.review_id)
             if args.json:
@@ -1494,10 +1574,14 @@ def main(argv=None, *, client=None, input_fn=input):
         return 1
 
 
-if __name__ == "__main__":
+def cli():  # pragma: no cover - console script entrypoint
     try:
         sys.exit(main())
     except BrokenPipeError:
         # Output piped into e.g. head: stop quietly, as other command-line tools do.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    cli()

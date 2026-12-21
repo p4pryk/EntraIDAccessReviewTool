@@ -28,6 +28,7 @@ DEFINITIONS = "/identityGovernance/accessReviews/definitions"
 ROLES = "/roleManagement/directory/roleDefinitions"
 ASSIGNMENTS = "/roleManagement/directory/roleAssignments"
 ELIGIBLE = "/roleManagement/directory/roleEligibilityScheduleInstances"
+DIRECTORY_GET_BY_IDS = "/directoryObjects/getByIds"
 TIMEOUT = (5, 30)
 JWT_BEARER = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
@@ -526,6 +527,46 @@ class GraphClient:
     def decisions(self, review_id, instance_id):
         return self.collection(f"{DEFINITIONS}/{guid(review_id)}/instances/{guid(instance_id)}/decisions")
 
+    def resolve_principals(self, principal_ids):
+        """Opt-in batch name/type lookup via /directoryObjects/getByIds (up to 1000 IDs per request)."""
+        valid = []
+        seen = set()
+        for raw in principal_ids:
+            try:
+                norm = guid(raw)
+            except ReviewError:
+                continue
+            if norm not in seen:
+                seen.add(norm)
+                valid.append(norm)
+        if not valid:
+            return {}
+        types_map = {
+            "#microsoft.graph.user": "User",
+            "#microsoft.graph.group": "Group",
+            "#microsoft.graph.servicePrincipal": "ServicePrincipal",
+        }
+        resolved = {}
+        for offset in range(0, len(valid), 1000):
+            batch = valid[offset : offset + 1000]
+            body = self.request(
+                "POST",
+                DIRECTORY_GET_BY_IDS,
+                {"ids": batch, "types": ["user", "group", "servicePrincipal"]},
+            )
+            values = body.get("value") if isinstance(body, dict) else None
+            if not isinstance(values, list):
+                raise ReviewError("Invalid Graph directoryObjects response.")
+            for obj in values:
+                if not isinstance(obj, dict) or not obj.get("id"):
+                    continue
+                resolved[str(obj["id"]).lower()] = {
+                    "displayName": obj.get("displayName") or "-",
+                    "userPrincipalName": obj.get("userPrincipalName") or "",
+                    "type": types_map.get(str(obj.get("@odata.type") or ""), "-"),
+                }
+        return resolved
+
 
 LONGEST_REVIEW = {"once": 180, "weekly": 6, "monthly": 27, "quarterly": 89, "halfyearly": 180}
 
@@ -879,10 +920,16 @@ class DemoClient(GraphClient):
 
     def __init__(self):
         fixture = Path(__file__).with_name("examples") / "demo.json"
+        if not fixture.exists():  # pragma: no cover - wheel install fallback
+            fixture = Path(sys.prefix) / "share" / "entra-access-review" / "demo.json"
         self.data = json.loads(fixture.read_text(encoding="utf-8"))
         self.created = 0
 
     def request(self, method, path, payload=None):
+        if path == DIRECTORY_GET_BY_IDS and method == "POST":
+            wanted = {str(i).lower() for i in (payload or {}).get("ids", [])}
+            found = [p for p in self.data.get("principals", []) if str(p.get("id", "")).lower() in wanted]
+            return {"value": copy.deepcopy(found)}
         if path.startswith(ASSIGNMENTS) and method == "GET":
             items = self.data.get("assignments", [])
             if "roleDefinitionId eq '" in path:

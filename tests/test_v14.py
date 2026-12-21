@@ -740,3 +740,78 @@ def test_sarif_export_stdout_file_and_fail_on(capsys, tmp_path):
     assert saved["version"] == "2.1.0"
     assert main(["--demo", "audit", "--sarif", "--out", str(out_file)]) == 1
     assert "already exists" in capsys.readouterr().err
+
+
+def test_resolve_principals_and_cli_resolve_names(capsys):
+    from entra_access_review import DIRECTORY_GET_BY_IDS
+
+    # GraphClient.resolve_principals: empty/invalid -> no HTTP call; valid -> batched getByIds
+    session = Mock()
+    client = GraphClient("tok", session=session, sleep=Mock())
+    assert client.resolve_principals(["not-a-uuid", None]) == {}
+    session.request.assert_not_called()
+
+    session.request.return_value = response(
+        body={
+            "value": [
+                {
+                    "@odata.type": "#microsoft.graph.user",
+                    "id": REVIEWER.upper(),
+                    "displayName": "Grace",
+                    "userPrincipalName": "grace@example.com",
+                },
+                {
+                    "@odata.type": "#microsoft.graph.group",
+                    "id": ROLE,
+                    "displayName": "Security Team",
+                },
+                {"displayName": "Missing ID"},
+            ]
+        }
+    )
+    resolved = client.resolve_principals([REVIEWER, REVIEWER, ROLE, "bad"])
+    assert session.request.call_count == 1
+    assert session.request.call_args.args[0] == "POST"
+    assert session.request.call_args.args[1].endswith(DIRECTORY_GET_BY_IDS)
+    assert resolved[REVIEWER] == {
+        "displayName": "Grace",
+        "userPrincipalName": "grace@example.com",
+        "type": "User",
+    }
+    assert resolved[ROLE] == {"displayName": "Security Team", "userPrincipalName": "", "type": "Group"}
+
+    session.request.return_value = response(body={"value": "bad"})
+    with pytest.raises(ReviewError, match="directoryObjects"):
+        client.resolve_principals([REVIEWER])
+
+    # CLI --resolve-names on assignments, role, and reviewers
+    assert main(["--demo", "assignments", "--role", ROLE, "--eligible", "--resolve-names"]) == 0
+    out = capsys.readouterr().out
+    assert "Demo Operator Edsger" in out and "Demo Operator Barbara" in out and "User" in out
+
+    assert main(["--demo", "assignments", "--role", ROLE, "--resolve-names", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert any("edsger@demo.example" in r["principalName"] for r in rows)
+
+    assert main(["--demo", "role", ROLE, "--eligible", "--resolve-names"]) == 0
+    out = capsys.readouterr().out
+    assert "Demo Operator Edsger" in out and "Demo Operator Barbara" in out
+
+    assert main(["--demo", "role", ROLE, "--resolve-names", "--json"]) == 0
+    dossier = json.loads(capsys.readouterr().out)
+    assert "resolvedPrincipals" in dossier
+
+    assert main(["--demo", "reviewers", "--resolve-names"]) == 0
+    out = capsys.readouterr().out
+    assert "Demo Reviewer Grace" in out and "Demo Reviewer Alan" in out
+
+
+def test_pyproject_metadata_matches_version():
+    import tomllib
+    from pathlib import Path
+
+    from entra_access_review import __version__
+
+    meta = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    assert meta["project"]["version"] == __version__
+    assert meta["project"]["scripts"]["entra-review"] == "app:cli"

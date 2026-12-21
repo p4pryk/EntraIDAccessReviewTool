@@ -366,5 +366,31 @@
         "applyResult": "New"
       }
     ]
-  }
+  },
+  "principals": [
+    {
+      "@odata.type": "#microsoft.graph.user",
+      "id": "44444444-4444-4444-8444-444444444444",
+      "displayName": "Demo Reviewer Grace",
+      "userPrincipalName": "grace@demo.example"
+    },
+    {
+      "@odata.type": "#microsoft.graph.user",
+      "id": "55555555-5555-4555-8555-555555555555",
+      "displayName": "Demo Reviewer Alan",
+      "userPrincipalName": "alan@demo.example"
+    },
+    {
+      "@odata.type": "#microsoft.graph.user",
+      "id": "77777777-7777-4777-8777-777777777777",
+      "displayName": "Demo Operator Edsger",
+      "userPrincipalName": "edsger@demo.example"
+    },
+    {
+      "@odata.type": "#microsoft.graph.user",
+      "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "displayName": "Demo Operator Barbara",
+      "userPrincipalName": "barbara@demo.example"
+    }
+  ]
 }
