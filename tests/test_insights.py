@@ -370,7 +370,11 @@ def test_trend_reads_snapshots_without_a_tenant(capsys, tmp_path, monkeypatch):
         client = DemoClient()
         client.data["reviews"] = client.data["reviews"][: {0: 1, 1: 0, 2: 3}[index]]
         data = snapshot(client)
-        saved = {"format": "entra-access-review-snapshot/1", "tenant": "t", "taken": taken}
+        saved = {
+            "format": "entra-access-review-snapshot/1",
+            "tenant": "DEMO — fictional tenant",
+            "taken": taken,
+        }
         saved.update(data=data, findings=audit(data, taken) + [{"severity": "odd"}])
         paths.append(tmp_path / f"{index}.json")
         paths[-1].write_text(json.dumps(saved), encoding="utf-8")

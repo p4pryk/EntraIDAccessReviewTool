@@ -24,6 +24,7 @@
 - `create` rejects a malformed `--start` clearly and notes monthly start days 29–31 in the preview.
 - Graph reads retry dropped connections and timeouts (bounded); writes are still never replayed. Next links with dot segments or backslashes are rejected.
 - Missing or malformed `AZURE_*` variables are named in the error; errors follow `--color`; `diff --fail-on-new` ignores unknown severities in snapshot files.
+- Local options (`--days`, `--limit`, `--out` and an existing output file) are checked before sign-in; `trend` and `report --history` refuse snapshots of different tenants.
 - CSV keeps the `-` placeholder readable; `--sort` stays numeric when some cells are `-`; `decisions --instance` matches IDs regardless of case.
 
 ### Role dossier, reviewer workload, trend and report charts — 2026-12-20

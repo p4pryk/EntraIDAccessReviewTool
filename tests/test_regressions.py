@@ -356,3 +356,50 @@ def test_membership_scoped_role_review_counts_as_coverage():
     role = {"id": ROLE, "displayName": "Role"}
     assert coverage([role], [review])[0]["covered"]
     assert role_of(review) == ROLE and role_name([role], review) == "Role"
+
+
+@pytest.mark.parametrize(
+    "command,message",
+    [
+        (["schedule", "--days", "0"], "--days"),
+        (["roles", "--limit", "0"], "--limit"),
+        (["roles", "--out", "x.txt"], "--out together"),
+        (["snapshot", "--out", "EXISTING"], "already exists"),
+        (["audit", "--json", "--out", "EXISTING"], "already exists"),
+    ],
+)
+def test_local_options_fail_before_sign_in(command, message, monkeypatch, capsys, tmp_path):
+    import app
+
+    existing = tmp_path / "existing.json"
+    existing.write_text("{}", encoding="utf-8")
+    command = [str(existing) if part == "EXISTING" else part for part in command]
+    monkeypatch.setenv("AZURE_TENANT_ID", ROLE)
+    monkeypatch.setattr(app, "get_token", Mock(side_effect=AssertionError("signed in")))
+    assert main(command) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_trend_and_history_refuse_mixed_tenants(capsys, tmp_path):
+    import json
+
+    paths = []
+    for tenant in ("a", "b"):
+        data = snapshot(DemoClient())
+        saved = {"format": "entra-access-review-snapshot/1", "tenant": tenant, "taken": TODAY}
+        saved.update(data=data, findings=[])
+        paths.append(str(tmp_path / f"{tenant}.json"))
+        pathlib_write(paths[-1], json.dumps(saved))
+    assert main(["trend", *paths]) == 1
+    assert "different tenants" in capsys.readouterr().err
+    out = str(tmp_path / "r.html")
+    assert main(["--demo", "report", "--out", out, "--history", paths[0]]) == 1
+    assert "different tenants" in capsys.readouterr().err
+    history = ["examples/history/2026-04-17.json", "examples/history/2026-10-17.json"]
+    assert main(["--demo", "report", "--out", out, "--history", *history]) == 0
+
+
+def pathlib_write(path, body):
+    from pathlib import Path
+
+    Path(path).write_text(body, encoding="utf-8")

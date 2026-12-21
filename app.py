@@ -585,8 +585,17 @@ def show_reviewers(args, client, color):
         print(paint("Add --assignments and --deep for conflicts, open items and names.", "dim", color))
 
 
+def load_history(paths, tenant=None):
+    """Snapshots for one tenant only: a trend that mixes tenants would be meaningless."""
+    saved = [load_baseline(path) for path in paths]
+    tenants = {str(item.get("tenant")) for item in saved} | ({str(tenant)} if tenant else set())
+    if len(tenants) > 1:
+        raise ReviewError("The snapshots belong to different tenants.")
+    return saved
+
+
 def show_trend(args, color):
-    rows = trend([load_baseline(path) for path in args.snapshots])
+    rows = trend(load_history(args.snapshots))
     columns = [
         ("TAKEN", "taken", 10),
         ("COVERAGE %", "percent", 10),
@@ -665,6 +674,23 @@ def show_audit(args, client, color):
         note = f"\nSome checks were skipped. Add {' and '.join(skipped)} to run them (extra requests)."
         print(paint(note, "dim", color))
     return 2 if failed else 0
+
+
+def precheck(args):
+    """Validate local options before authentication or any Graph request."""
+    days = getattr(args, "days", None)
+    if days is not None and not 1 <= days <= 1095:
+        raise ReviewError("--days must be between 1 and 1095.")
+    limit = getattr(args, "limit", None)
+    if limit is not None and limit < 1:
+        raise ReviewError("--limit must be at least 1.")
+    out = getattr(args, "out", None)
+    if not out or args.command == "report":  # report derives its file name and checks it itself
+        return
+    formatted = any(getattr(args, flag, False) for flag in ("json", "csv", "md"))
+    if args.command != "snapshot" and not formatted:
+        raise ReviewError("Use --out together with --json, --csv or --md.")
+    refuse_existing(out, getattr(args, "force", False))
 
 
 def show_schedule(args, client, color):
@@ -972,7 +998,7 @@ def write_report(args, client, tenant, color, opener=None):
     if args.history and kind != "html":
         raise ReviewError("--history adds a chart and needs an HTML report.")
     # Validate local inputs before any Graph request.
-    history = trend([load_baseline(path) for path in args.history]) if args.history else None
+    history = trend(load_history(args.history, tenant)) if args.history else None
     data = snapshot(client, assignments=args.assignments, deep=args.deep)
     generated = "2026-10-17" if args.demo else datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     build = markdown_report if kind == "md" else html_report
@@ -1073,6 +1099,7 @@ def main(argv=None, *, client=None, input_fn=input):
             )
         else:
             tenant = env_guid("AZURE_TENANT_ID")
+        precheck(args)
         if client is None and not offline:
             client = DemoClient() if args.demo else GraphClient(get_token())
         args.json = getattr(args, "json", False)
