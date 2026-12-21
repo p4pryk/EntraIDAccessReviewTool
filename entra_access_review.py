@@ -157,7 +157,7 @@ class GraphClient:
                 if not isinstance(result, dict):
                     raise ValueError
                 return result
-            except ValueError:
+            except (ValueError, RecursionError):
                 suffix = " Outcome unknown; inspect reviews before trying again." if method != "GET" else ""
                 raise ReviewError("Invalid Graph JSON response." + suffix) from None
         raise ReviewError("Graph retry limit reached.")
@@ -327,6 +327,8 @@ def schedule_label(review):
     if not isinstance(pattern, dict):
         return "One-time"
     kind, interval = pattern.get("type"), pattern.get("interval")
+    if interval is not None and (isinstance(interval, bool) or not isinstance(interval, int)):
+        return "Recurring"
     if kind == "weekly":
         return "Weekly" if interval in (None, 1) else f"Every {interval} weeks"
     if kind in ("absoluteMonthly", "relativeMonthly"):
@@ -335,16 +337,28 @@ def schedule_label(review):
     return str(kind or "Recurring")
 
 
+def role_kind(role):
+    """'Built-in', 'Custom' or None; isBuiltIn is remote data and may be anything."""
+    flag = role.get("isBuiltIn")
+    return "Built-in" if flag is True else "Custom" if flag is False else None
+
+
 def reviews_for_role(reviews, role_id):
     """Definitions whose scope query names this role. Group or app reviews never match."""
     role_id = guid(role_id)
-    matches = []
-    for review in reviews:
-        scope = review.get("scope")
-        query = scope.get("query") if isinstance(scope, dict) else None
-        if isinstance(query, str) and role_id in query.lower():
-            matches.append(review)
-    return matches
+    return [review for review in reviews if role_id in scope_text(review)]
+
+
+def scope_text(review):
+    """The whole scope as lower-case text. Role reviews usually carry a query scope, but a
+    principalResourceMemberships scope keeps the role in nested resourceScopes instead."""
+    scope = review.get("scope")
+    if not isinstance(scope, dict):
+        return ""
+    try:
+        return json.dumps(scope, sort_keys=True).lower()
+    except (TypeError, ValueError, RecursionError):
+        return ""
 
 
 def coverage(roles, reviews):

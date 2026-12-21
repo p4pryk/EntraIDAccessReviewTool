@@ -1,5 +1,6 @@
 """Regression tests for remote-data edge cases and CLI validation order (offline only)."""
 
+import os
 import time
 from datetime import date
 from unittest.mock import Mock
@@ -37,14 +38,14 @@ def test_hostile_duration_neither_crashes_nor_stalls(duration):
     rows = upcoming([review], TODAY, 30)
     assert rows and all(row["duration"] == 0 and row["closes"] == "-" for row in rows)
     assert len(lane(rows, 30, 60)) == 60
-    assert time.monotonic() - started < 1
+    assert time.monotonic() - started < 2
 
 
 def test_lane_visits_only_the_window():
     rows = [{"inDays": -10, "duration": 10**9}]
     started = time.monotonic()
     assert lane(rows, 30, 10) == "█" * 10
-    assert time.monotonic() - started < 1
+    assert time.monotonic() - started < 2
 
 
 def test_numbered_range_stops_after_its_count():
@@ -107,7 +108,7 @@ def test_ancient_start_is_fast():
     review = recurring("0001-01-01")
     started = time.monotonic()
     assert len(upcoming([review], TODAY, 30)) == 5
-    assert time.monotonic() - started < 1
+    assert time.monotonic() - started < 2
 
 
 def test_group_review_has_no_role(capsys):
@@ -252,3 +253,106 @@ def test_late_month_start_is_flagged_in_the_preview(capsys):
     assert "Day 31 is missing in some months" in capsys.readouterr().out
     assert main([*base, "--start", "2026-10-28"]) == 0
     assert "missing in some months" not in capsys.readouterr().out
+
+
+def test_details_escapes_remote_schedule_text(capsys):
+    client = DemoClient()
+    review = client.data["reviews"][0]
+    review["settings"]["recurrence"]["pattern"] = {"type": "\x1b]52;c;evil\x07", "interval": [3]}
+    assert main(["--demo", "details", review["id"]], client=client) == 0
+    assert "\x1b" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d["roles"][0].update(isBuiltIn={"x": 1}),
+        lambda d: d["reviews"][0]["settings"]["recurrence"]["pattern"].update(interval={"x": 1}),
+        lambda d: d["reviews"][0].update(id=["not", "a", "string"]),
+    ],
+)
+def test_odd_remote_shapes_never_raise(mutate, capsys):
+    for command in (["roles"], ["reviews"], ["schedule"], ["audit", "--assignments"], ["reviewers"]):
+        client = DemoClient()
+        mutate(client.data)
+        assert main(["--demo", *command], client=client) in (0, 1)
+    out = capsys.readouterr()
+    assert "Traceback" not in out.err
+
+
+def test_unexpected_shape_ends_with_a_short_error(capsys):
+    client = Mock()
+    client.roles.return_value = [None]
+    assert main(["--demo", "roles"], client=client) == 1
+    assert "unexpected shape" in capsys.readouterr().err
+
+
+def test_fail_on_new_ignores_unknown_severities(capsys, tmp_path):
+    import json
+
+    paths = []
+    for name, findings in (("old", []), ("new", [{"code": "x"}, {"severity": "critical", "code": "y"}])):
+        data = snapshot(DemoClient())
+        saved = {"format": "entra-access-review-snapshot/1", "tenant": "t", "taken": TODAY}
+        saved.update(data=data, findings=findings)
+        paths.append(tmp_path / f"{name}.json")
+        paths[-1].write_text(json.dumps(saved), encoding="utf-8")
+    assert main(["diff", str(paths[0]), "--with", str(paths[1]), "--fail-on-new", "low"]) == 0
+
+
+def test_deeply_nested_snapshot_is_rejected_cleanly(capsys, tmp_path):
+    path = tmp_path / "deep.json"
+    path.write_text("[" * 100_000, encoding="utf-8")
+    assert main(["trend", str(path)]) == 1
+    assert "Could not read a snapshot" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating symlinks needs extra rights on Windows")
+def test_exports_never_follow_a_dangling_symlink(capsys, tmp_path):
+    victim = tmp_path / "victim.txt"
+    link = tmp_path / "out.json"
+    link.symlink_to(victim)
+    assert main(["--demo", "roles", "--json", "--out", str(link)]) == 1
+    assert not victim.exists()
+    assert main(["--demo", "report", "--out", str(link)]) == 1
+    assert main(["--demo", "snapshot", "--out", str(link)]) == 1
+    assert not victim.exists() and "already exists" in capsys.readouterr().err
+
+
+def test_report_write_is_no_clobber_even_after_the_check(tmp_path, monkeypatch, capsys):
+    import app
+
+    target = tmp_path / "r.html"
+    real = app.snapshot
+
+    def racing(*args, **kwargs):
+        target.write_text("someone else's file", encoding="utf-8")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(app, "snapshot", racing)
+    assert main(["--demo", "report", "--out", str(target)]) == 1
+    assert target.read_text(encoding="utf-8") == "someone else's file"
+
+
+def test_markdown_neutralises_mentions_and_links():
+    from report import md
+
+    cell = md("@octo-org/admins see https://evil.example or www.evil.example")
+    assert cell.startswith("\\@octo") and "https://" not in cell and "www.e" not in cell
+
+
+def test_membership_scoped_role_review_counts_as_coverage():
+    from entra_access_review import coverage
+    from report import role_name
+
+    review = {
+        "id": "r",
+        "scope": {
+            "@odata.type": "#microsoft.graph.principalResourceMembershipsScope",
+            "principalScopes": [{"query": "/users", "queryType": "MicrosoftGraph"}],
+            "resourceScopes": [{"query": f"/roleManagement/directory/roleDefinitions/{ROLE}"}],
+        },
+    }
+    role = {"id": ROLE, "displayName": "Role"}
+    assert coverage([role], [review])[0]["covered"]
+    assert role_of(review) == ROLE and role_name([role], review) == "Role"

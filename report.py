@@ -9,7 +9,7 @@ import io
 from datetime import date
 
 from schedule import add_months, upcoming
-from entra_access_review import ReviewError, coverage, guid, schedule_label
+from entra_access_review import ReviewError, coverage, guid, role_kind, schedule_label, scope_text
 
 DECISIONS = ("Approve", "Deny", "DontKnow", "NotReviewed")
 DECISION_LABELS = {
@@ -221,7 +221,7 @@ def schedule_block(reviews, today, days):
         )
     groups = {}
     for row in rows:
-        groups.setdefault(row["review"].get("id"), []).append(row)
+        groups.setdefault(str(row["review"].get("id")), []).append(row)
     lanes = []
     for group in groups.values():
         review = group[0]["review"]
@@ -344,8 +344,7 @@ def table(headers, rows, empty):
 
 
 def role_name(roles, review):
-    scope = review.get("scope")
-    query = str(scope.get("query") if isinstance(scope, dict) else "").lower()
+    query = scope_text(review)
     for role in roles:
         try:
             if guid(role.get("id")) in query:
@@ -458,7 +457,7 @@ def html_report(
     role_rows = []
     for row in sorted(rows, key=order):
         role = row["role"]
-        kind = {True: "Built-in", False: "Custom"}.get(role.get("isBuiltIn"))
+        kind = role_kind(role)
         cells = [
             f"<strong>{esc(role.get('displayName'))}</strong>",
             esc(kind),
@@ -546,7 +545,8 @@ def md(value):
     cell = "".join(c for c in cell if c.isprintable())
     for char in "\\`*_[]<>|#~":
         cell = cell.replace(char, "\\" + char)
-    return cell
+    # No @mentions or autolinks from tenant text in tickets and pull requests.
+    return cell.replace("@", "\\@").replace("://", ":\\/\\/").replace("www.", "www\\.")
 
 
 def md_table(headers, rows, empty):
@@ -589,7 +589,7 @@ def markdown_report(data, *, tenant, generated, demo=False, findings=None, title
     role_rows = []
     for row in sorted(rows, key=lambda r: (r["covered"], -(r.get("assignments") or 0))):
         role = row["role"]
-        kind = {True: "Built-in", False: "Custom"}.get(role.get("isBuiltIn"))
+        kind = role_kind(role)
         cells = [
             role.get("displayName"),
             kind,

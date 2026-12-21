@@ -22,7 +22,9 @@ from entra_access_review import (
     get_token,
     guid,
     reviews_for_role,
+    role_kind,
     safe_json,
+    scope_text,
     schedule_label,
 )
 from audit import CHECKS, SEVERITIES, audit, compare, reviewer_ids, reviewer_load, select, trend, worst
@@ -274,9 +276,7 @@ ROLE_IN_QUERY = re.compile(r"roledefinitions/([0-9a-f-]{36})|roledefinitionid eq
 
 def role_of(review):
     """Role UUID named by a role-scoped review, or '-' for other scopes such as groups."""
-    scope = review.get("scope")
-    query = scope.get("query") if isinstance(scope, dict) else ""
-    match = ROLE_IN_QUERY.search(str(query).lower())
+    match = ROLE_IN_QUERY.search(scope_text(review))
     if match:
         try:
             return guid(match.group(1) or match.group(2))
@@ -301,7 +301,7 @@ def review_details(review, color):
     field("Status", status, color, STATUS_COLORS.get(status, ""))
     field("Role", role_of(review), color)
     field("Scope", text(scope.get("query", "-")), color)
-    schedule = schedule_label(review)
+    schedule = text(schedule_label(review))
     if span.get("startDate"):
         schedule += " / starts " + text(span["startDate"])
     field("Schedule", schedule, color)
@@ -452,15 +452,24 @@ def machine(args):
     return bool(args.json or getattr(args, "csv", False) or getattr(args, "md", False))
 
 
-def save(path, body, force):
-    """Write an export. Never replace a file silently; never leak OS error text."""
+def refuse_existing(path, force, noun="Output file"):
+    """Fail early, before any Graph request, when FILE exists (or is a dangling link)."""
     target = Path(path)
-    if target.exists() and not force:
-        raise ReviewError("Output file already exists. Choose another --out or add --force.")
+    if not force and (target.exists() or target.is_symlink()):
+        raise ReviewError(f"{noun} already exists. Choose another --out or add --force.")
+
+
+def save(path, body, force, noun="Output file"):
+    """Write an export. Never replace a file silently; never leak OS error text."""
+    refuse_existing(path, force, noun)
     try:
-        # newline="" keeps CSV row endings identical on every platform.
-        with target.open("w", encoding="utf-8", newline="") as handle:
+        # Mode "x" creates the file atomically, so nothing that appeared since the check
+        # above (or a dangling symlink) is overwritten. newline="" keeps CSV row endings
+        # identical on every platform.
+        with Path(path).open("w" if force else "x", encoding="utf-8", newline="") as handle:
             handle.write(body)
+    except FileExistsError:
+        raise ReviewError(f"{noun} already exists. Choose another --out or add --force.") from None
     except OSError:
         raise ReviewError("Could not write the output file. Check the --out path.") from None
 
@@ -515,7 +524,7 @@ def show_role(args, client, color):
     reviewers = {user for review in matching for user in reviewer_ids(review)}
     print(paint(text(role.get("displayName", "Unnamed role")), "bold", color))
     field("Role ID", role_id, color)
-    field("Type", {True: "Built-in", False: "Custom"}.get(role.get("isBuiltIn"), "-"), color)
+    field("Type", role_kind(role) or "-", color)
     state = f"Covered by {len(matching)} review(s)" if matching else "NO REVIEW"
     field("Coverage", state, color, "green" if matching else "yellow")
     field(
@@ -538,8 +547,8 @@ def show_role(args, client, color):
     print("\n" + paint(f"REVIEWS ({len(matching)})", "bold", color))
     opens = {}
     for item in ahead:
-        opens.setdefault(item["review"].get("id"), item["opens"])
-    shown = [{**r, "schedule": schedule_label(r), "next": opens.get(r.get("id"), "-")} for r in matching]
+        opens.setdefault(str(item["review"].get("id")), item["opens"])
+    shown = [{**r, "schedule": schedule_label(r), "next": opens.get(str(r.get("id")), "-")} for r in matching]
     columns = [
         ("REVIEW", "displayName", 38),
         ("STATUS", "status", 16, "status"),
@@ -695,7 +704,7 @@ def show_schedule(args, client, color):
     marks = ("█", "·") if unicode_ok() else ("#", ".")
     names = {}
     for row in rows:
-        names.setdefault(row["review"].get("id"), []).append(row)
+        names.setdefault(str(row["review"].get("id")), []).append(row)
     label = min(38, max(len(text(group[0]["review"].get("displayName", "-"))) for group in names.values()))
     print(" " * (label + 2) + paint(ruler(today(args), args.days, width), "dim", color))
     for group in names.values():
@@ -757,7 +766,7 @@ def load_baseline(path):
         if not valid:
             raise ValueError
         return loaded
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         raise ReviewError(
             "Could not read a snapshot from that file. Create one with: snapshot --out FILE"
         ) from None
@@ -955,8 +964,7 @@ def show_decisions(args, client, color):
 def write_report(args, client, tenant, color, opener=None):
     kind = args.format or ("md" if str(args.out or "").lower().endswith((".md", ".markdown")) else "html")
     target = Path(args.out or f"access-review-report.{kind}")
-    if target.exists() and not args.force:
-        raise ReviewError("Report file already exists. Choose another --out or add --force.")
+    refuse_existing(target, args.force, "Report file")
     if args.title is not None and not 1 <= len(args.title.strip()) <= 120:
         raise ReviewError("Report title must contain 1–120 characters.")
     if not 1 <= args.days <= 1095:
@@ -981,10 +989,7 @@ def write_report(args, client, tenant, color, opener=None):
         title=args.title,
         **options,
     )
-    try:
-        target.write_text(page, encoding="utf-8")
-    except OSError:
-        raise ReviewError("Could not write the report file. Check the --out path.") from None
+    save(target, page, args.force, "Report file")
     covered = sum(row["covered"] for row in data["coverage"])
     print(paint("Report written: ", "green", color) + str(target))
     field("Roles", f"{covered} of {len(data['coverage'])} have a review", color)
@@ -1094,8 +1099,7 @@ def main(argv=None, *, client=None, input_fn=input):
                 rows = [r for r in rows if needle in str(r.get("displayName", "")).casefold()]
             if args.type:
                 rows = [r for r in rows if r.get("isBuiltIn") is (args.type == "builtin")]
-            kinds = {True: "Built-in", False: "Custom"}
-            shown = [{**r, "type": kinds.get(r.get("isBuiltIn"), "-")} for r in rows]
+            shown = [{**r, "type": role_kind(r) or "-"} for r in rows]
             columns = [("ROLE", "displayName", 38), ("TYPE", "type", 8, "dim"), ("ROLE ID", "id", 36)]
             emit(args, rows, shown, columns, color, "role")
         elif args.command == "reviews":
@@ -1164,6 +1168,7 @@ def main(argv=None, *, client=None, input_fn=input):
         elif args.command == "suggest":
             show_suggestions(args, client, color)
         elif args.command == "snapshot":
+            refuse_existing(args.out, args.force)  # before the (possibly long) tenant scan
             saved = baseline(args, client, tenant)
             save(args.out, safe_json(saved) + "\n", args.force)
             print(paint("Snapshot written: ", "green", color) + args.out)
@@ -1187,7 +1192,21 @@ def main(argv=None, *, client=None, input_fn=input):
             file=sys.stderr,
         )
         return 1
+    except (TypeError, AttributeError, KeyError, ValueError, OverflowError, RecursionError):
+        # Remote JSON is untrusted: an unexpected shape must not end in a traceback that
+        # prints remote values. Nothing is retried; any write already confirmed stays as reported.
+        print(
+            paint("Error: ", "red", use_color(sys.stderr, choice))
+            + "Stopped on data in an unexpected shape. Inspect it with --json.",
+            file=sys.stderr,
+        )
+        return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        # Output piped into e.g. head: stop quietly, as other command-line tools do.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(1)

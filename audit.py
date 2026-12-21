@@ -191,17 +191,21 @@ def audit(data, today):
     for row in sorted(data["coverage"], key=lambda row: -(row.get("assignments") or 0)):
         findings.extend(role_findings(row, today))
         for review in row["reviews"]:
-            principals.setdefault(review.get("id"), []).extend(row.get("principals") or [])
+            principals.setdefault(str(review.get("id")), []).extend(row.get("principals") or [])
     for review in data["reviews"]:
-        findings.extend(review_findings(review, principals.get(review.get("id")), today))
+        findings.extend(review_findings(review, principals.get(str(review.get("id"))), today))
     findings.sort(key=lambda item: SEVERITIES.index(item["severity"]))
     return findings
 
 
 def worst(findings, threshold):
-    """True when a finding is at least as severe as threshold."""
+    """True when a finding is at least as severe as threshold. Unknown severities (e.g. from
+    a snapshot written by a newer version) never trigger it."""
     limit = SEVERITIES.index(threshold)
-    return any(SEVERITIES.index(item["severity"]) <= limit for item in findings)
+    return any(
+        item.get("severity") in SEVERITIES and SEVERITIES.index(item["severity"]) <= limit
+        for item in findings
+    )
 
 
 def compare(old, new, old_findings, new_findings):
@@ -288,7 +292,7 @@ def reviewer_load(data):
     principals = {}
     for row in data["coverage"]:
         for review in row["reviews"]:
-            principals.setdefault(review.get("id"), set()).update(row.get("principals") or [])
+            principals.setdefault(str(review.get("id")), set()).update(row.get("principals") or [])
     names, load = {}, {}
     for review in data["reviews"]:
         for item in review.get("latestDecisions") or []:
@@ -305,7 +309,7 @@ def reviewer_load(data):
             )
             entry["reviews"].append(review.get("displayName", "-"))
             entry["open"] += pending
-            entry["conflicts"] += user in principals.get(review.get("id"), ())
+            entry["conflicts"] += user in principals.get(str(review.get("id")), ())
     rows = sorted(load.values(), key=lambda entry: (-entry["open"], -len(entry["reviews"]), entry["id"]))
     for entry in rows:
         entry["count"] = len(entry["reviews"])
