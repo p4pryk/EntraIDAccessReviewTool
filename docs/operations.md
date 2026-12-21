@@ -51,7 +51,7 @@ List commands (`roles`, `reviews`, `coverage`, `assignments`, `decisions`, `audi
 | Unreviewed access is decided automatically (default decision) | high if it approves, else medium | |
 | Decisions are applied automatically | low | |
 | Principals review their own access (no reviewers set) | medium | |
-| One reviewer only | low | |
+| One reviewer only (a single named user; a group or manager reviewer is not flagged) | low | |
 | Reviewer holds the role under review | medium | `--assignments` |
 | Review period ended with open decisions | high | `--deep` |
 | Decisions still pending | medium | `--deep` |
@@ -69,7 +69,7 @@ List commands (`roles`, `reviews`, `coverage`, `assignments`, `decisions`, `audi
 
 ### Schedule, suggestions and baselines
 
-`schedule` computes upcoming instance start dates locally from each definition's recurrence (`--days N`, default 180, at most 1095; `--role` to filter). It covers one-time, weekly and day-of-month patterns; other patterns are omitted. Dates are estimates of when the service opens instances.
+`schedule` computes upcoming instance start dates locally from each definition's recurrence (`--days N`, default 180, at most 1095; `--role` to filter). It covers one-time, weekly and day-of-month patterns, with end-date, no-end and numbered (fixed count) ranges; other patterns are omitted. An instance duration outside 1–3650 days is shown as unknown. Dates are estimates of when the service opens instances.
 
 `suggest` prints one dry-run `create` command per role without a review (`--reviewer`, `--frequency`, `--assignments` to order by assignment count). It sends no writes and creates nothing; bulk creation remains unsupported by design.
 
@@ -89,7 +89,7 @@ Use one role per create. Repeat `--reviewer USER_UUID` for up to ten explicit re
 
 Create options: `--name TEXT` replaces the default `Review: <role name>` (1–120 characters, no control characters). `--duration DAYS` sets how long each review stays open; it must fit inside the interval (weekly up to 6, monthly 27, quarterly 89, half-yearly and one-time 180). `--end YYYY-MM-DD` stops a recurring series after that date; without it the series has no end. All three are part of the plan hash.
 
-Schedules: one-time (default, seven days), weekly (three-day review), monthly, quarterly and every six months (seven-day review). The start date is UTC today in live mode. One-time reviews omit the recurrence pattern; repeating reviews use only the access-review-supported weekly/monthly properties. Monthly schedules use the start day; use days 1–28 when a date must exist in every month. Recurring series have no end date; this is visible in the plan.
+Schedules: one-time (default, seven days), weekly (three-day review), monthly, quarterly and every six months (seven-day review). The start date is UTC today in live mode and must use `YYYY-MM-DD`. One-time reviews omit the recurrence pattern; repeating reviews use only the access-review-supported weekly/monthly properties. Monthly schedules use the start day; use days 1–28 when a date must exist in every month, and the plan adds a note when it does not. Recurring series have no end date unless `--end` is given; the plan shows which.
 
 ## Live configuration and minimum permissions
 
@@ -135,8 +135,8 @@ Automatic application of decisions, default decisions, email notifications and r
 
 - Connect/read timeouts: 5/30 seconds for authentication and Graph calls.
 - Pagination follows `@odata.nextLink`, rejects cycles and fails at 100 pages rather than returning partial results as complete.
-- Only the exact global Graph HTTPS origin and `/v1.0/` paths may receive the token. Redirects and unsafe next links are rejected. The configured cloud is Microsoft Graph global.
-- At most three attempts: explicit HTTP 429 responses respect `Retry-After` (seconds or HTTP date); GET also retries 502/503/504. Missing/invalid delay uses bounded backoff. Delays above 30 seconds cause an error instead of retrying too soon.
+- Only the exact global Graph HTTPS origin and `/v1.0/` paths may receive the token. Redirects, unsafe next links, encoded or dot path segments and backslashes are rejected. The configured cloud is Microsoft Graph global.
+- At most three attempts: explicit HTTP 429 responses respect `Retry-After` (seconds or HTTP date); GET also retries 502/503/504 and dropped connections or timeouts. Missing/invalid delay uses bounded backoff. Delays above 30 seconds cause an error instead of retrying too soon.
 - Writes are never replayed after network errors or 5xx. Their outcome can be unknown: inspect the review list before retrying to avoid duplicate creation. Authentication is not retried.
 - Errors expose HTTP status and a safe hint, not remote response bodies, tokens, exception URLs or client secrets. JSON output escapes terminal controls from remote names.
 

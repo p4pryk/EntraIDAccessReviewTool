@@ -360,6 +360,14 @@ def plan_summary(plan, color=False, existing=None):
         if recurrence.get("pattern") and not ends:
             ends = " / no end date"
         field("Schedule", f"{schedule_label(payload)} / starts {span['startDate']}{ends}", color)
+        day_of_month = (recurrence.get("pattern") or {}).get("dayOfMonth")
+        if isinstance(day_of_month, int) and day_of_month > 28:
+            field(
+                "Note",
+                f"Day {day_of_month} is missing in some months; prefer a start on days 1-28.",
+                color,
+                "yellow",
+            )
         field("Duration", f"{settings['instanceDurationInDays']} days per review", color)
         field("Reviewers", f"{len(payload['reviewers'])} explicit user(s)", color)
         email = "ON" if settings["mailNotificationsEnabled"] else "OFF"

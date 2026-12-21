@@ -229,3 +229,26 @@ def test_numeric_sort_survives_placeholders(capsys):
         assert cells[-1] == "-"
         numbers = [int(c) for c in cells[:-1]]
         assert numbers == sorted(numbers, reverse=bool(order)) and 10 in numbers and 9 in numbers
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://graph.microsoft.com/v1.0/roles/..",
+        "https://graph.microsoft.com/v1.0/.",
+        "https://graph.microsoft.com/v1.0/roles\\..\\beta",
+    ],
+)
+def test_trailing_dot_segments_never_receive_the_token(url):
+    client, session, _ = graph(response(body={"value": [], "@odata.nextLink": url}))
+    with pytest.raises(ReviewError, match="unsafe"):
+        client.roles()
+    assert session.request.call_count == 1
+
+
+def test_late_month_start_is_flagged_in_the_preview(capsys):
+    base = ["--demo", "create", "--role", ROLE, "--reviewer", REVIEWER, "--frequency", "monthly"]
+    assert main([*base, "--start", "2026-10-31"]) == 0
+    assert "Day 31 is missing in some months" in capsys.readouterr().out
+    assert main([*base, "--start", "2026-10-28"]) == 0
+    assert "missing in some months" not in capsys.readouterr().out

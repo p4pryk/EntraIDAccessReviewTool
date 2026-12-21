@@ -106,8 +106,8 @@ class GraphClient:
             or not parts.path.startswith("/v1.0/")
             or parts.fragment
             or "%" in parts.path
-            or "/../" in parts.path
-            or "/./" in parts.path
+            or "\\" in parts.path
+            or any(segment in (".", "..") for segment in parts.path.split("/"))
         ):
             raise ReviewError("Rejected an unsafe Graph URL.")
         return url
