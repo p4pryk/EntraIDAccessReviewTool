@@ -1,12 +1,13 @@
 # Test results
 
-Validated on 2026-10-17 for `p4pryk/EntraIDAccessReviewTool`.
+Validated on 2026-12-21 for `p4pryk/EntraIDAccessReviewTool`.
 
 ## Automated checks
 
 | Environment | Python | Result |
 | --- | --- | --- |
-| Local Linux, current suite with `role`, `reviewers`, `trend` and report charts | 3.13 | 112 tests passed, 99% statement coverage |
+| Local Linux, robustness pass (odd remote shapes, numbered ranges, no-clobber writes) | 3.12 | 159 tests passed, 99% statement coverage |
+| Local Linux, suite with `role`, `reviewers`, `trend` and report charts | 3.13 | 112 tests passed, 99% statement coverage |
 | GitHub Actions / Linux, commit `0f006b2` | 3.11, 3.12, 3.13 | 94 tests passed per version |
 | GitHub Actions / Linux, commit `97cf86c` | 3.11, 3.12, 3.13 | 82 tests passed per version |
 | GitHub Actions / Windows, commit `0f006b2` | 3.11, 3.12, 3.13 | 94 tests passed per version |

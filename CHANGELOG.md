@@ -12,6 +12,21 @@
 - Add unit tests, a loopback HTTP integration test, subprocess smoke tests and CI security checks.
 - Document minimum application permissions, operating boundaries, migration and live-test limitations.
 
+### Robustness and correctness pass — 2026-12-21
+
+- Remote data in an unexpected shape (lists or objects where text or numbers belong, very deep JSON) ends with a short error instead of a traceback; IDs and role types are compared defensively.
+- `schedule`, `role`, `report`: an absurd `instanceDurationInDays` no longer crashes or stalls the timeline; numbered (fixed count) recurrence ranges are honoured, and series that started long ago are computed without walking every past instance.
+- `audit`: a numbered series that has run its course counts as historical coverage; "one reviewer only" is raised only for a single named user, not a group or manager reviewer.
+- Coverage also matches role reviews whose role sits in a nested resource scope; a group-scoped review no longer shows its group UUID as the role.
+- `details` escapes the schedule label; Markdown output neutralizes `@mentions` and autolinks.
+- Exports, reports and snapshots are created with no-clobber writes: an existing file or dangling symlink is never overwritten without `--force`, and the check happens before the tenant scan.
+- `report` validates `--days`, `--title` and `--history` before any Graph request and refuses `--history` for Markdown.
+- `create` rejects a malformed `--start` clearly and notes monthly start days 29–31 in the preview.
+- Graph reads retry dropped connections and timeouts (bounded); writes are still never replayed. Next links with dot segments or backslashes are rejected.
+- Missing or malformed `AZURE_*` variables are named in the error; errors follow `--color`; `diff --fail-on-new` ignores unknown severities in snapshot files.
+- Local options (`--days`, `--limit`, `--out` and an existing output file) are checked before sign-in; `trend` and `report --history` refuse snapshots of different tenants.
+- CSV keeps the `-` placeholder readable; `--sort` stays numeric when some cells are `-`; `decisions --instance` matches IDs regardless of case.
+
 ### Role dossier, reviewer workload, trend and report charts — 2026-12-20
 
 - Add `role`: one role's assignments, covering reviews, next review date and findings.

@@ -3,9 +3,10 @@
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from entra_access_review import (
     ROLES,
@@ -17,10 +18,13 @@ from entra_access_review import (
     confirmation,
     create_plan,
     delete_plan,
+    env_guid,
     get_token,
     guid,
     reviews_for_role,
+    role_kind,
     safe_json,
+    scope_text,
     schedule_label,
 )
 from audit import CHECKS, SEVERITIES, audit, compare, reviewer_ids, reviewer_load, select, trend, worst
@@ -267,15 +271,17 @@ def field(label, value, color=False, style=""):
     print("  " + paint(label.ljust(13), "dim", color) + paint(value, style, color))
 
 
+ROLE_IN_QUERY = re.compile(r"roledefinitions/([0-9a-f-]{36})|roledefinitionid eq '([0-9a-f-]{36})'")
+
+
 def role_of(review):
-    """Role UUID named by a role-scoped review, or '-' for other scopes."""
-    scope = review.get("scope")
-    query = scope.get("query") if isinstance(scope, dict) else ""
-    for part in str(query).replace("'", "/").split("/"):
+    """Role UUID named by a role-scoped review, or '-' for other scopes such as groups."""
+    match = ROLE_IN_QUERY.search(scope_text(review))
+    if match:
         try:
-            return guid(part)
+            return guid(match.group(1) or match.group(2))
         except ReviewError:
-            continue
+            pass
     return "-"
 
 
@@ -295,7 +301,7 @@ def review_details(review, color):
     field("Status", status, color, STATUS_COLORS.get(status, ""))
     field("Role", role_of(review), color)
     field("Scope", text(scope.get("query", "-")), color)
-    schedule = schedule_label(review)
+    schedule = text(schedule_label(review))
     if span.get("startDate"):
         schedule += " / starts " + text(span["startDate"])
     field("Schedule", schedule, color)
@@ -354,6 +360,14 @@ def plan_summary(plan, color=False, existing=None):
         if recurrence.get("pattern") and not ends:
             ends = " / no end date"
         field("Schedule", f"{schedule_label(payload)} / starts {span['startDate']}{ends}", color)
+        day_of_month = (recurrence.get("pattern") or {}).get("dayOfMonth")
+        if isinstance(day_of_month, int) and day_of_month > 28:
+            field(
+                "Note",
+                f"Day {day_of_month} is missing in some months; prefer a start on days 1-28.",
+                color,
+                "yellow",
+            )
         field("Duration", f"{settings['instanceDurationInDays']} days per review", color)
         field("Reviewers", f"{len(payload['reviewers'])} explicit user(s)", color)
         email = "ON" if settings["mailNotificationsEnabled"] else "OFF"
@@ -390,12 +404,19 @@ def emit(args, raw, shown, columns, color, noun, note=None):
         if key is None:
             names = ", ".join(title.lower() for title, *_ in columns)
             raise ReviewError(f"Unknown sort column. Choose one of: {names}.")
-        values = [row.get(key) for _, row in pairs]
-        numeric = all(isinstance(v, int) and not isinstance(v, bool) for v in values)
-        pairs.sort(
-            key=lambda pair: pair[1].get(key) if numeric else str(pair[1].get(key, "")).casefold(),
+
+        def blank(value):
+            return value is None or value in ("", "-")
+
+        values = [row.get(key) for _, row in pairs if not blank(row.get(key))]
+        numeric = bool(values) and all(isinstance(v, int) and not isinstance(v, bool) for v in values)
+        filled = [pair for pair in pairs if not blank(pair[1].get(key))]
+        filled.sort(
+            key=lambda pair: pair[1].get(key) if numeric else str(pair[1].get(key)).casefold(),
             reverse=args.desc,
         )
+        # Rows without a value stay last whichever way the column is sorted.
+        pairs = filled + [pair for pair in pairs if blank(pair[1].get(key))]
     limit = getattr(args, "limit", None)
     if limit is not None:
         if limit < 1:
@@ -431,15 +452,24 @@ def machine(args):
     return bool(args.json or getattr(args, "csv", False) or getattr(args, "md", False))
 
 
-def save(path, body, force):
-    """Write an export. Never replace a file silently; never leak OS error text."""
+def refuse_existing(path, force, noun="Output file"):
+    """Fail early, before any Graph request, when FILE exists (or is a dangling link)."""
     target = Path(path)
-    if target.exists() and not force:
-        raise ReviewError("Output file already exists. Choose another --out or add --force.")
+    if not force and (target.exists() or target.is_symlink()):
+        raise ReviewError(f"{noun} already exists. Choose another --out or add --force.")
+
+
+def save(path, body, force, noun="Output file"):
+    """Write an export. Never replace a file silently; never leak OS error text."""
+    refuse_existing(path, force, noun)
     try:
-        # newline="" keeps CSV row endings identical on every platform.
-        with target.open("w", encoding="utf-8", newline="") as handle:
+        # Mode "x" creates the file atomically, so nothing that appeared since the check
+        # above (or a dangling symlink) is overwritten. newline="" keeps CSV row endings
+        # identical on every platform.
+        with Path(path).open("w" if force else "x", encoding="utf-8", newline="") as handle:
             handle.write(body)
+    except FileExistsError:
+        raise ReviewError(f"{noun} already exists. Choose another --out or add --force.") from None
     except OSError:
         raise ReviewError("Could not write the output file. Check the --out path.") from None
 
@@ -494,7 +524,7 @@ def show_role(args, client, color):
     reviewers = {user for review in matching for user in reviewer_ids(review)}
     print(paint(text(role.get("displayName", "Unnamed role")), "bold", color))
     field("Role ID", role_id, color)
-    field("Type", {True: "Built-in", False: "Custom"}.get(role.get("isBuiltIn"), "-"), color)
+    field("Type", role_kind(role) or "-", color)
     state = f"Covered by {len(matching)} review(s)" if matching else "NO REVIEW"
     field("Coverage", state, color, "green" if matching else "yellow")
     field(
@@ -517,8 +547,8 @@ def show_role(args, client, color):
     print("\n" + paint(f"REVIEWS ({len(matching)})", "bold", color))
     opens = {}
     for item in ahead:
-        opens.setdefault(item["review"].get("id"), item["opens"])
-    shown = [{**r, "schedule": schedule_label(r), "next": opens.get(r.get("id"), "-")} for r in matching]
+        opens.setdefault(str(item["review"].get("id")), item["opens"])
+    shown = [{**r, "schedule": schedule_label(r), "next": opens.get(str(r.get("id")), "-")} for r in matching]
     columns = [
         ("REVIEW", "displayName", 38),
         ("STATUS", "status", 16, "status"),
@@ -555,8 +585,17 @@ def show_reviewers(args, client, color):
         print(paint("Add --assignments and --deep for conflicts, open items and names.", "dim", color))
 
 
+def load_history(paths, tenant=None):
+    """Snapshots for one tenant only: a trend that mixes tenants would be meaningless."""
+    saved = [load_baseline(path) for path in paths]
+    tenants = {str(item.get("tenant")) for item in saved} | ({str(tenant)} if tenant else set())
+    if len(tenants) > 1:
+        raise ReviewError("The snapshots belong to different tenants.")
+    return saved
+
+
 def show_trend(args, color):
-    rows = trend([load_baseline(path) for path in args.snapshots])
+    rows = trend(load_history(args.snapshots))
     columns = [
         ("TAKEN", "taken", 10),
         ("COVERAGE %", "percent", 10),
@@ -637,6 +676,23 @@ def show_audit(args, client, color):
     return 2 if failed else 0
 
 
+def precheck(args):
+    """Validate local options before authentication or any Graph request."""
+    days = getattr(args, "days", None)
+    if days is not None and not 1 <= days <= 1095:
+        raise ReviewError("--days must be between 1 and 1095.")
+    limit = getattr(args, "limit", None)
+    if limit is not None and limit < 1:
+        raise ReviewError("--limit must be at least 1.")
+    out = getattr(args, "out", None)
+    if not out or args.command == "report":  # report derives its file name and checks it itself
+        return
+    formatted = any(getattr(args, flag, False) for flag in ("json", "csv", "md"))
+    if args.command != "snapshot" and not formatted:
+        raise ReviewError("Use --out together with --json, --csv or --md.")
+    refuse_existing(out, getattr(args, "force", False))
+
+
 def show_schedule(args, client, color):
     if not 1 <= args.days <= 1095:
         raise ReviewError("--days must be between 1 and 1095.")
@@ -674,7 +730,7 @@ def show_schedule(args, client, color):
     marks = ("█", "·") if unicode_ok() else ("#", ".")
     names = {}
     for row in rows:
-        names.setdefault(row["review"].get("id"), []).append(row)
+        names.setdefault(str(row["review"].get("id")), []).append(row)
     label = min(38, max(len(text(group[0]["review"].get("displayName", "-"))) for group in names.values()))
     print(" " * (label + 2) + paint(ruler(today(args), args.days, width), "dim", color))
     for group in names.values():
@@ -736,7 +792,7 @@ def load_baseline(path):
         if not valid:
             raise ValueError
         return loaded
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         raise ReviewError(
             "Could not read a snapshot from that file. Create one with: snapshot --out FILE"
         ) from None
@@ -878,7 +934,7 @@ def show_decisions(args, client, color):
             raise ReviewError("This review has no instances yet, so there are no decisions.")
         instance_id = guid(instance.get("id"))
     else:
-        instance = next((i for i in review["instances"] if i.get("id") == instance_id), {})
+        instance = next((i for i in review["instances"] if str(i.get("id")).lower() == instance_id), {})
     items = client.decisions(args.review_id, instance_id)
     counts = tally(items)
     if args.decision:
@@ -934,19 +990,21 @@ def show_decisions(args, client, color):
 def write_report(args, client, tenant, color, opener=None):
     kind = args.format or ("md" if str(args.out or "").lower().endswith((".md", ".markdown")) else "html")
     target = Path(args.out or f"access-review-report.{kind}")
-    if target.exists() and not args.force:
-        raise ReviewError("Report file already exists. Choose another --out or add --force.")
+    refuse_existing(target, args.force, "Report file")
     if args.title is not None and not 1 <= len(args.title.strip()) <= 120:
         raise ReviewError("Report title must contain 1–120 characters.")
+    if not 1 <= args.days <= 1095:
+        raise ReviewError("--days must be between 1 and 1095.")
+    if args.history and kind != "html":
+        raise ReviewError("--history adds a chart and needs an HTML report.")
+    # Validate local inputs before any Graph request.
+    history = trend(load_history(args.history, tenant)) if args.history else None
     data = snapshot(client, assignments=args.assignments, deep=args.deep)
     generated = "2026-10-17" if args.demo else datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     build = markdown_report if kind == "md" else html_report
     findings = audit(data, today(args))
-    if not 1 <= args.days <= 1095:
-        raise ReviewError("--days must be between 1 and 1095.")
     options = {}
     if kind == "html":
-        history = trend([load_baseline(path) for path in args.history]) if args.history else None
         options = {"today": today(args), "days": args.days, "history": history}
     page = build(
         data,
@@ -957,10 +1015,7 @@ def write_report(args, client, tenant, color, opener=None):
         title=args.title,
         **options,
     )
-    try:
-        target.write_text(page, encoding="utf-8")
-    except OSError:
-        raise ReviewError("Could not write the report file. Check the --out path.") from None
+    save(target, page, args.force, "Report file")
     covered = sum(row["covered"] for row in data["coverage"])
     print(paint("Report written: ", "green", color) + str(target))
     field("Roles", f"{covered} of {len(data['coverage'])} have a review", color)
@@ -978,6 +1033,12 @@ def change(args, client, tenant, color, input_fn):
     existing = []
     if args.command == "create":
         start = args.start or today(args)
+        try:
+            valid = date.fromisoformat(start).isoformat() == start
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ReviewError("Start date must use YYYY-MM-DD.")
         if start < today(args):
             raise ReviewError("Start date cannot be in the past.")
         plan = create_plan(
@@ -1017,12 +1078,14 @@ def change(args, client, tenant, color, input_fn):
 
 
 def main(argv=None, *, client=None, input_fn=input):
+    choice = "auto"
     try:
         arguments = sys.argv[1:] if argv is None else argv
         if not arguments:
             parser().print_help()
             return 0
         args = parser().parse_args(arguments)
+        choice = args.color
         offline = (
             (args.command == "diff" and bool(args.other))
             or args.command == "trend"
@@ -1035,7 +1098,8 @@ def main(argv=None, *, client=None, input_fn=input):
                 "two saved snapshots" if args.command == "diff" else "no tenant contacted"
             )
         else:
-            tenant = guid(os.environ.get("AZURE_TENANT_ID"))
+            tenant = env_guid("AZURE_TENANT_ID")
+        precheck(args)
         if client is None and not offline:
             client = DemoClient() if args.demo else GraphClient(get_token())
         args.json = getattr(args, "json", False)
@@ -1062,8 +1126,7 @@ def main(argv=None, *, client=None, input_fn=input):
                 rows = [r for r in rows if needle in str(r.get("displayName", "")).casefold()]
             if args.type:
                 rows = [r for r in rows if r.get("isBuiltIn") is (args.type == "builtin")]
-            kinds = {True: "Built-in", False: "Custom"}
-            shown = [{**r, "type": kinds.get(r.get("isBuiltIn"), "-")} for r in rows]
+            shown = [{**r, "type": role_kind(r) or "-"} for r in rows]
             columns = [("ROLE", "displayName", 38), ("TYPE", "type", 8, "dim"), ("ROLE ID", "id", 36)]
             emit(args, rows, shown, columns, color, "role")
         elif args.command == "reviews":
@@ -1132,6 +1195,7 @@ def main(argv=None, *, client=None, input_fn=input):
         elif args.command == "suggest":
             show_suggestions(args, client, color)
         elif args.command == "snapshot":
+            refuse_existing(args.out, args.force)  # before the (possibly long) tenant scan
             saved = baseline(args, client, tenant)
             save(args.out, safe_json(saved) + "\n", args.force)
             print(paint("Snapshot written: ", "green", color) + args.out)
@@ -1150,12 +1214,26 @@ def main(argv=None, *, client=None, input_fn=input):
         return 0
     except (ReviewError, EOFError, KeyboardInterrupt) as error:
         print(
-            paint("Error: ", "red", use_color(sys.stderr))
+            paint("Error: ", "red", use_color(sys.stderr, choice))
             + (str(error) if isinstance(error, ReviewError) else "Cancelled. No further requests sent."),
+            file=sys.stderr,
+        )
+        return 1
+    except (TypeError, AttributeError, KeyError, ValueError, OverflowError, RecursionError):
+        # Remote JSON is untrusted: an unexpected shape must not end in a traceback that
+        # prints remote values. Nothing is retried; any write already confirmed stays as reported.
+        print(
+            paint("Error: ", "red", use_color(sys.stderr, choice))
+            + "Stopped on data in an unexpected shape. Inspect it with --json.",
             file=sys.stderr,
         )
         return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        # Output piped into e.g. head: stop quietly, as other command-line tools do.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(1)

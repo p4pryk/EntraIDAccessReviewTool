@@ -214,7 +214,7 @@ A separate read-only app registration is enough for everything except `--apply`.
 
 - **Writes are rare and explicit.** Two commands can write, both default to a dry run, and both need a typed phrase tied to the displayed plan.
 - **One thing at a time.** One role per review, explicit reviewer UUIDs, no bulk creation. `suggest` prints commands; it does not run them.
-- **Careful with the network.** Timeouts, a page limit, bounded retries on throttling. A write whose outcome is unknown is never repeated automatically.
+- **Careful with the network.** Timeouts, a page limit, bounded retries of reads on throttling and dropped connections. A write whose outcome is unknown is never repeated automatically.
 - **Careful with secrets and remote text.** Errors show a status and a hint, never a response body or a token. Names from the tenant are escaped before they reach your terminal, a CSV cell, the HTML report or a Markdown table.
 - **Files are yours to protect.** Reports, exports and snapshots contain tenant data, and are never overwritten without `--force`.
 
@@ -229,7 +229,7 @@ A separate read-only app registration is enough for everything except `--apply`.
 
 ## Development
 
-**112 automated tests, 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks formatting, runtime dependency advisories and secrets. [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml)
+**159 automated tests, 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks formatting, runtime dependency advisories and secrets. [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml)
 
 ```bash
 python -m pip install -r requirements-dev.txt

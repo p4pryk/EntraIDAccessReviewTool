@@ -4,7 +4,10 @@ Every check works on a snapshot. Checks that need assignment counts or decision 
 are skipped when the snapshot was taken without them; nothing is guessed.
 """
 
+from datetime import date, timedelta
+
 from entra_access_review import ReviewError, guid
+from schedule import occurrences
 
 SEVERITIES = ("high", "medium", "low")
 OPEN_STATES = ("InProgress", "NotStarted", "Initializing", "Starting")
@@ -45,6 +48,10 @@ def is_live(review, today):
     if not isinstance(recurrence, dict) or not isinstance(recurrence.get("pattern"), dict):
         return False
     span = recurrence.get("range") if isinstance(recurrence.get("range"), dict) else {}
+    if span.get("type") == "numbered":
+        # Live while an instance of the fixed count is still to come.
+        first = date.fromisoformat(today)
+        return bool(occurrences(review, first, first + timedelta(days=366 * 50)))
     end = span.get("endDate")
     return not (isinstance(end, str) and span.get("type") == "endDate" and end < today)
 
@@ -131,7 +138,7 @@ def review_findings(review, principals, today):
             "No reviewers are set, so each principal attests their own access.",
             "Recreate the review with explicit, independent reviewers.",
         )
-    elif isinstance(reviewers, list) and len(reviewers) == 1:
+    elif isinstance(reviewers, list) and len(reviewers) == 1 and len(users) == 1:
         yield found(
             "low",
             "single-reviewer",
@@ -184,17 +191,21 @@ def audit(data, today):
     for row in sorted(data["coverage"], key=lambda row: -(row.get("assignments") or 0)):
         findings.extend(role_findings(row, today))
         for review in row["reviews"]:
-            principals.setdefault(review.get("id"), []).extend(row.get("principals") or [])
+            principals.setdefault(str(review.get("id")), []).extend(row.get("principals") or [])
     for review in data["reviews"]:
-        findings.extend(review_findings(review, principals.get(review.get("id")), today))
+        findings.extend(review_findings(review, principals.get(str(review.get("id"))), today))
     findings.sort(key=lambda item: SEVERITIES.index(item["severity"]))
     return findings
 
 
 def worst(findings, threshold):
-    """True when a finding is at least as severe as threshold."""
+    """True when a finding is at least as severe as threshold. Unknown severities (e.g. from
+    a snapshot written by a newer version) never trigger it."""
     limit = SEVERITIES.index(threshold)
-    return any(SEVERITIES.index(item["severity"]) <= limit for item in findings)
+    return any(
+        item.get("severity") in SEVERITIES and SEVERITIES.index(item["severity"]) <= limit
+        for item in findings
+    )
 
 
 def compare(old, new, old_findings, new_findings):
@@ -281,7 +292,7 @@ def reviewer_load(data):
     principals = {}
     for row in data["coverage"]:
         for review in row["reviews"]:
-            principals.setdefault(review.get("id"), set()).update(row.get("principals") or [])
+            principals.setdefault(str(review.get("id")), set()).update(row.get("principals") or [])
     names, load = {}, {}
     for review in data["reviews"]:
         for item in review.get("latestDecisions") or []:
@@ -298,7 +309,7 @@ def reviewer_load(data):
             )
             entry["reviews"].append(review.get("displayName", "-"))
             entry["open"] += pending
-            entry["conflicts"] += user in principals.get(review.get("id"), ())
+            entry["conflicts"] += user in principals.get(str(review.get("id")), ())
     rows = sorted(load.values(), key=lambda entry: (-entry["open"], -len(entry["reviews"]), entry["id"]))
     for entry in rows:
         entry["count"] = len(entry["reviews"])

@@ -20,6 +20,11 @@ def add_months(start, months, day):
     return date(year, month + 1, min(day, calendar.monthrange(year, month + 1)[1]))
 
 
+def whole(value):
+    """An int that is not a bool, else None. Remote JSON may carry anything."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def occurrences(review, first, last):
     """Start dates of instances opening in [first, last]. Unknown patterns yield nothing."""
     settings = review.get("settings")
@@ -35,20 +40,30 @@ def occurrences(review, first, last):
         return [start] if first <= start <= last else []
     end = parse_day(span.get("endDate")) if span.get("type") == "endDate" else None
     stop = min(last, end) if end else last
-    interval = pattern.get("interval")
-    if isinstance(interval, bool) or not isinstance(interval, int) or interval < 1:
+    # A numbered range ends after a fixed count of instances, not on a date.
+    count = whole(span.get("numberOfOccurrences")) if span.get("type") == "numbered" else None
+    if count is not None and count < 1:
         return []
-    kind, found, step = pattern.get("type"), [], 0
-    day = pattern.get("dayOfMonth")
-    day = day if isinstance(day, int) and not isinstance(day, bool) and 1 <= day <= 31 else start.day
-    while len(found) < 400:
+    interval = whole(pattern.get("interval"))
+    if interval is None or interval < 1:
+        return []
+    kind, found = pattern.get("type"), []
+    day = whole(pattern.get("dayOfMonth"))
+    day = day if day is not None and 1 <= day <= 31 else start.day
+    # Jump close to the window instead of walking from a start date that may be decades back.
+    gap = max(0, (first - start).days)
+    if kind == "weekly":
+        step = gap // (7 * interval)
+    elif kind == "absoluteMonthly":
+        step = max(0, (first.year - start.year) * 12 + first.month - start.month - 1) // interval
+    else:
+        return []
+    while len(found) < 400 and (count is None or step < count):
         try:
             if kind == "weekly":
                 current = start + timedelta(weeks=interval * step)
-            elif kind == "absoluteMonthly":
-                current = add_months(start, interval * step, day)
             else:
-                return []
+                current = add_months(start, interval * step, day)
         except OverflowError:
             break
         if current > stop:
@@ -59,6 +74,11 @@ def occurrences(review, first, last):
     return found
 
 
+# Longer instance durations are treated as unknown: they are not real and would
+# overflow date arithmetic or stall the timeline.
+LONGEST_DURATION = 3650
+
+
 def upcoming(reviews, today, days):
     """One row per instance opening within the window, soonest first."""
     first = date.fromisoformat(today)
@@ -66,8 +86,8 @@ def upcoming(reviews, today, days):
     rows = []
     for review in reviews:
         settings = review.get("settings") if isinstance(review.get("settings"), dict) else {}
-        duration = settings.get("instanceDurationInDays")
-        duration = duration if isinstance(duration, int) and not isinstance(duration, bool) else 0
+        duration = whole(settings.get("instanceDurationInDays"))
+        duration = duration if duration is not None and 1 <= duration <= LONGEST_DURATION else 0
         for opens in occurrences(review, first, last):
             rows.append(
                 {
@@ -87,9 +107,8 @@ def lane(rows, days, width, marks=("█", "·")):
     cells = [False] * width
     for row in rows:
         begin = row["inDays"]
-        for offset in range(begin, begin + max(row["duration"], 1)):
-            if 0 <= offset <= days:
-                cells[min(width - 1, offset * width // (days + 1))] = True
+        for offset in range(max(begin, 0), min(begin + max(row["duration"], 1), days + 1)):
+            cells[min(width - 1, offset * width // (days + 1))] = True
     return "".join(marks[0] if cell else marks[1] for cell in cells)
 
 
