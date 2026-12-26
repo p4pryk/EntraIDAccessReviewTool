@@ -1,0 +1,17 @@
+# Example organization policy for Entra ID Access Review Tool.
+# Use with: python app.py --demo audit --assignments --eligible --deep --policy examples/policy.toml
+
+# Roles listed here (by UUID or exact display name) are treated as Tier-0 / critical:
+# any finding on these roles or reviews targeting them is elevated to high severity.
+critical_roles = [
+    "Demo Security Reader",
+    "22222222-2222-4222-8222-222222222222",
+]
+
+# Time-bounded risk acceptances. Active exceptions suppress the matching finding;
+# expired exceptions stop suppressing and emit an 'expired-exception' finding.
+[[exceptions]]
+code = "single-reviewer"
+subject = "33333333-3333-4333-8333-333333333333"
+reason = "Second reviewer onboarding tracked in ticket IAM-1042"
+expires = "2027-01-31"

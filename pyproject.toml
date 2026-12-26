@@ -1,3 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "entra-access-review"
+version = "1.4.0"
+description = "Audit, report on, and deliberately manage Microsoft Entra ID directory role access reviews."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "requests>=2.32.5,<3",
+]
+
+[project.optional-dependencies]
+cert = ["cryptography>=42"]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "ruff>=0.6",
+    "pip-audit>=2.7",
+]
+
+[project.scripts]
+entra-review = "app:cli"
+
+[tool.setuptools]
+py-modules = ["app", "audit", "entra_access_review", "policy", "report", "schedule"]
+
+[tool.setuptools.data-files]
+"share/entra-access-review" = ["examples/demo.json"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
