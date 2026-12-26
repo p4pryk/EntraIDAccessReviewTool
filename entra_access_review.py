@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 import re
+import site
 import sys
+import sysconfig
 import time
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -21,6 +23,11 @@ CLOUDS = {
     "global": ("https://login.microsoftonline.com", "https://graph.microsoft.com"),
     "usgov": ("https://login.microsoftonline.us", "https://graph.microsoft.us"),
     "china": ("https://login.chinacloudapi.cn", "https://microsoftgraph.chinacloudapi.cn"),
+}
+OIDC_AUDIENCES = {
+    "global": "api://AzureADTokenExchange",
+    "usgov": "api://AzureADTokenExchangeUSGov",
+    "china": "api://AzureADTokenExchangeChina",
 }
 AUTH_MODES = ("auto", "secret", "oidc", "certificate", "device-code")
 GRAPH = CLOUDS["global"][1] + "/v1.0"
@@ -38,12 +45,44 @@ class ReviewError(Exception):
     """Safe to display: never contains remote bodies, credentials or URLs."""
 
 
+_UNSAFE_TERMINAL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def sanitize_text(value):
+    """Escape control and bidi-override characters so untrusted text cannot inject terminal escapes."""
+    return _UNSAFE_TERMINAL_CHARS.sub(lambda m: f"\\u{ord(m.group(0)):04x}", str(value))
+
+
+def read_limited_bytes(path, limit, label):
+    """Read a regular local file up to limit bytes; reject pipes, devices, directories and oversized files."""
+    target = Path(path)
+    try:
+        if not target.is_file():
+            raise ReviewError(f"Could not read {label}.")
+        with target.open("rb") as handle:
+            data = handle.read(limit + 1)
+    except OSError:
+        raise ReviewError(f"Could not read {label}.") from None
+    if len(data) > limit:
+        raise ReviewError(f"{label} is too large.")
+    return data
+
+
+def read_limited_text(path, limit, label):
+    """Read a regular UTF-8 local file up to limit bytes."""
+    data = read_limited_bytes(path, limit, label)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ReviewError(f"{label} must be a UTF-8 text file.") from None
+
+
 def cloud_endpoints(cloud="global"):
     """Return (authority_origin, graph_origin) for a supported Entra cloud."""
     name = (cloud or "global").strip().lower()
     if name not in CLOUDS:
         choices = ", ".join(CLOUDS)
-        raise ReviewError(f"Unsupported cloud '{cloud}'. Choose one of: {choices}.")
+        raise ReviewError(f"Unsupported cloud '{sanitize_text(cloud)}'. Choose one of: {choices}.")
     return CLOUDS[name]
 
 
@@ -78,31 +117,30 @@ def _parse_token_response(response):
     return token
 
 
-def _fetch_oidc_assertion():
+def _fetch_oidc_assertion(cloud="global"):
     """Obtain an OIDC federated token from env, file, or GitHub Actions OIDC endpoint."""
     direct = os.environ.get("AZURE_FEDERATED_TOKEN", "").strip()
     if direct:
         return direct
     token_file = os.environ.get("AZURE_FEDERATED_TOKEN_FILE", "").strip()
     if token_file:
-        try:
-            path = Path(token_file)
-            if path.stat().st_size > 65_536:
-                raise ReviewError("AZURE_FEDERATED_TOKEN_FILE is unexpectedly large.")
-            value = path.read_text(encoding="utf-8").strip()
-        except OSError:
-            raise ReviewError("Could not read AZURE_FEDERATED_TOKEN_FILE.") from None
+        value = read_limited_text(token_file, 65_536, "AZURE_FEDERATED_TOKEN_FILE").strip()
         if not value:
             raise ReviewError("AZURE_FEDERATED_TOKEN_FILE is empty.")
         return value
     req_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
     req_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
     if req_url and req_token:
-        parts = urlsplit(req_url)
-        if parts.scheme != "https" or not parts.netloc:
+        if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in req_url):
             raise ReviewError("ACTIONS_ID_TOKEN_REQUEST_URL must be an HTTPS URL.")
+        parts = urlsplit(req_url)
+        if parts.scheme != "https" or not parts.netloc or parts.fragment:
+            raise ReviewError("ACTIONS_ID_TOKEN_REQUEST_URL must be an HTTPS URL.")
+        audience = os.environ.get("AZURE_FEDERATED_TOKEN_AUDIENCE", "").strip() or OIDC_AUDIENCES.get(
+            cloud, OIDC_AUDIENCES["global"]
+        )
         sep = "&" if parts.query else "?"
-        url = f"{req_url}{sep}audience=api://AzureADTokenExchange"
+        url = f"{req_url}{sep}audience={audience}"
         try:
             reply = requests.get(
                 url,
@@ -117,7 +155,7 @@ def _fetch_oidc_assertion():
             if not isinstance(value, str) or not value.strip():
                 raise ReviewError("OIDC token endpoint returned an invalid response.")
             return value.strip()
-        except (requests.RequestException, ValueError):
+        except (requests.RequestException, ValueError, RecursionError):
             raise ReviewError("OIDC token endpoint unavailable or response invalid.") from None
     raise ReviewError(
         "Set AZURE_FEDERATED_TOKEN, AZURE_FEDERATED_TOKEN_FILE, or GitHub Actions OIDC variables."
@@ -172,13 +210,7 @@ def _sign_rs256(pem_bytes, signing_input, password=None):  # pragma: no cover - 
 
 def build_client_assertion(token_url, client_id, cert_path, *, now=None, signer=None, password=None):
     """Build an RS256 client assertion JWT for Entra certificate authentication."""
-    try:
-        path = Path(cert_path)
-        if path.stat().st_size > 262_144:
-            raise ReviewError("AZURE_CLIENT_CERTIFICATE_PATH is unexpectedly large.")
-        pem_bytes = path.read_bytes()
-    except OSError:
-        raise ReviewError("Could not read AZURE_CLIENT_CERTIFICATE_PATH.") from None
+    pem_bytes = read_limited_bytes(cert_path, 262_144, "AZURE_CLIENT_CERTIFICATE_PATH")
     try:
         pem_text = pem_bytes.decode("utf-8")
     except UnicodeDecodeError:
@@ -195,7 +227,8 @@ def build_client_assertion(token_url, client_id, cert_path, *, now=None, signer=
         "iss": client_id,
         "sub": client_id,
         "jti": str(uuid4()),
-        "nbf": issued,
+        "iat": issued,
+        "nbf": issued - 60,
         "exp": issued + 300,
     }
     signing_input = (
@@ -219,8 +252,8 @@ def _device_code_token(
 ):
     """Interactive OAuth 2.0 device authorization grant; prints instructions to stderr."""
     scope = (
-        scopes
-        or os.environ.get("AZURE_SCOPES", "").strip()
+        os.environ.get("AZURE_SCOPES", "").strip()
+        or scopes
         or f"{graph_origin}/RoleManagement.Read.Directory {graph_origin}/AccessReview.Read.All"
     )
     try:
@@ -242,7 +275,9 @@ def _device_code_token(
             raise ValueError
         interval = body.get("interval", 5)
         interval = (
-            interval if isinstance(interval, int) and not isinstance(interval, bool) and interval > 0 else 5
+            min(interval, 60)
+            if isinstance(interval, int) and not isinstance(interval, bool) and interval > 0
+            else 5
         )
         expires_in = body.get("expires_in", 900)
         expires_in = (
@@ -250,7 +285,7 @@ def _device_code_token(
             if isinstance(expires_in, int) and not isinstance(expires_in, bool) and expires_in > 0
             else 900
         )
-    except (requests.RequestException, ValueError):
+    except (requests.RequestException, ValueError, RecursionError):
         raise ReviewError("Device-code sign-in unavailable or response invalid.") from None
     safe_url = "".join(c for c in verify_url if c.isprintable() and not c.isspace())
     safe_code = "".join(c for c in user_code if c.isprintable() and not c.isspace())
@@ -261,8 +296,11 @@ def _device_code_token(
         print(notice, file=sys.stderr, flush=True)
     deadline = monotonic() + expires_in
     token_url = f"{authority}/{tenant}/oauth2/v2.0/token"
-    while monotonic() < deadline:
-        sleep(interval)
+    while True:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        sleep(min(interval, remaining))
         try:
             reply = requests.post(
                 token_url,
@@ -270,8 +308,10 @@ def _device_code_token(
                 timeout=TIMEOUT,
                 allow_redirects=False,
             )
+            if reply.status_code in (502, 503, 504):
+                continue
             payload = reply.json()
-        except (requests.RequestException, ValueError):
+        except (requests.RequestException, ValueError, RecursionError):
             raise ReviewError("Device-code polling unavailable or response invalid.") from None
         if reply.status_code == 200:
             return _parse_token_response(reply)
@@ -279,7 +319,7 @@ def _device_code_token(
         if err == "authorization_pending":
             continue
         if err == "slow_down":
-            interval += 5
+            interval = min(interval + 5, 60)
             continue
         if err == "expired_token":
             raise ReviewError("Device-code sign-in expired before completion.")
@@ -302,16 +342,24 @@ def get_token(
     """Acquire a Graph access token from process environment (secret, OIDC, certificate, or device code)."""
     mode = (auth or "auto").strip().lower()
     if mode not in AUTH_MODES:
-        raise ReviewError(f"Unsupported auth mode '{auth}'. Choose one of: {', '.join(AUTH_MODES)}.")
-    authority, graph_origin = cloud_endpoints(cloud)
+        raise ReviewError(
+            f"Unsupported auth mode '{sanitize_text(auth)}'. Choose one of: {', '.join(AUTH_MODES)}."
+        )
+    cloud_name = (cloud or "global").strip().lower()
+    authority, graph_origin = cloud_endpoints(cloud_name)
     tenant = env_guid("AZURE_TENANT_ID")
     client = env_guid("AZURE_CLIENT_ID")
     if mode == "auto":
+        has_actions_oidc = bool(
+            os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
+            and os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
+        )
         if os.environ.get("AZURE_CLIENT_SECRET", "").strip():
             mode = "secret"
-        elif any(
-            os.environ.get(var, "").strip()
-            for var in ("AZURE_FEDERATED_TOKEN", "AZURE_FEDERATED_TOKEN_FILE", "ACTIONS_ID_TOKEN_REQUEST_URL")
+        elif (
+            os.environ.get("AZURE_FEDERATED_TOKEN", "").strip()
+            or os.environ.get("AZURE_FEDERATED_TOKEN_FILE", "").strip()
+            or has_actions_oidc
         ):
             mode = "oidc"
         elif os.environ.get("AZURE_CLIENT_CERTIFICATE_PATH", "").strip():
@@ -345,7 +393,7 @@ def get_token(
         form["client_secret"] = secret
     elif mode == "oidc":
         form["client_assertion_type"] = JWT_BEARER
-        form["client_assertion"] = _fetch_oidc_assertion()
+        form["client_assertion"] = _fetch_oidc_assertion(cloud_name)
     elif mode == "certificate":
         cert_path = os.environ.get("AZURE_CLIENT_CERTIFICATE_PATH", "").strip()
         if not cert_path:
@@ -363,7 +411,7 @@ def get_token(
             allow_redirects=False,
         )
         return _parse_token_response(response)
-    except (requests.RequestException, ValueError):
+    except (requests.RequestException, ValueError, RecursionError):
         raise ReviewError("Authentication unavailable or response invalid.") from None
 
 
@@ -398,6 +446,8 @@ class GraphClient:
 
     def _url(self, path):
         url = path if path.startswith("https://") else self._graph + path
+        if any(ord(c) < 32 or ord(c) == 127 or c in "\t\r\n" for c in url):
+            raise ReviewError("Rejected an unsafe Graph URL.")
         try:
             parts = urlsplit(url)
         except ValueError:
@@ -416,8 +466,10 @@ class GraphClient:
             raise ReviewError("Rejected an unsafe Graph URL.")
         return url
 
-    def request(self, method, path, payload=None):
+    def request(self, method, path, payload=None, *, idempotent=False):
         url = self._url(path)
+        can_retry = method == "GET" or idempotent
+        is_write = method != "GET" and not idempotent
         for attempt in range(3):
             try:
                 response = self._session.request(
@@ -430,22 +482,23 @@ class GraphClient:
                 )
             except requests.RequestException:
                 # Reads are idempotent: a dropped connection or timeout is retried, bounded.
-                if method == "GET" and attempt < 2:
+                if can_retry and attempt < 2:
                     self._sleep(retry_delay(None, attempt))
                     continue
                 message = "Graph connection failed."
-                if method != "GET":
+                if is_write:
                     message += " Outcome unknown; inspect reviews before trying again."
                 raise ReviewError(message) from None
-            # A POST is replayed only after an explicit rejection by throttling.
+            # A mutating write is replayed only after an explicit rejection by throttling.
             # Never replay ambiguous writes on timeouts or 5xx responses.
-            if response.status_code == 429 or (method == "GET" and response.status_code in (502, 503, 504)):
+            if response.status_code == 429 or (can_retry and response.status_code in (502, 503, 504)):
                 if attempt < 2:
                     self._sleep(retry_delay(response.headers.get("Retry-After"), attempt))
                     continue
             expected = {
                 "GET": (200,),
                 "POST": (200, 201, 204),
+                "PUT": (200, 204),
                 "PATCH": (200, 204),
                 "DELETE": (204,),
             }[method]
@@ -456,7 +509,7 @@ class GraphClient:
                     404: "Resource not found.",
                     429: "Retry limit reached; try later.",
                 }.get(response.status_code, "Request rejected.")
-                if method != "GET" and response.status_code >= 500:
+                if is_write and response.status_code >= 500:
                     hint = "Outcome unknown; inspect reviews before trying again."
                 raise ReviewError(f"Graph HTTP {response.status_code}. {hint}")
             if response.status_code == 204:
@@ -467,7 +520,7 @@ class GraphClient:
                     raise ValueError
                 return result
             except (ValueError, RecursionError):
-                suffix = " Outcome unknown; inspect reviews before trying again." if method != "GET" else ""
+                suffix = " Outcome unknown; inspect reviews before trying again." if is_write else ""
                 raise ReviewError("Invalid Graph JSON response." + suffix) from None
         raise ReviewError("Graph retry limit reached.")
 
@@ -553,6 +606,7 @@ class GraphClient:
                 "POST",
                 DIRECTORY_GET_BY_IDS,
                 {"ids": batch, "types": ["user", "group", "servicePrincipal"]},
+                idempotent=True,
             )
             values = body.get("value") if isinstance(body, dict) else None
             if not isinstance(values, list):
@@ -560,9 +614,11 @@ class GraphClient:
             for obj in values:
                 if not isinstance(obj, dict) or not obj.get("id"):
                     continue
+                display = obj.get("displayName")
+                upn = obj.get("userPrincipalName")
                 resolved[str(obj["id"]).lower()] = {
-                    "displayName": obj.get("displayName") or "-",
-                    "userPrincipalName": obj.get("userPrincipalName") or "",
+                    "displayName": display.strip() if isinstance(display, str) and display.strip() else "-",
+                    "userPrincipalName": upn.strip() if isinstance(upn, str) and upn.strip() else "",
                     "type": types_map.get(str(obj.get("@odata.type") or ""), "-"),
                 }
         return resolved
@@ -774,6 +830,41 @@ def create_plan(client, tenant, role_id, reviewers, frequency, start, assignment
     return {"tenant": tenant, "method": "POST", "path": DEFINITIONS, "payload": payload}
 
 
+WRITABLE_REVIEW_FIELDS = (
+    "id",
+    "displayName",
+    "descriptionForAdmins",
+    "descriptionForReviewers",
+    "scope",
+    "instanceEnumerationScope",
+    "reviewers",
+    "fallbackReviewers",
+    "stageSettings",
+    "settings",
+)
+
+
+def _max_duration_for_review(review):
+    """Return the maximum safe instanceDurationInDays for an existing review's recurrence."""
+    settings = review.get("settings") if isinstance(review.get("settings"), dict) else {}
+    recurrence = settings.get("recurrence") if isinstance(settings.get("recurrence"), dict) else {}
+    pattern = recurrence.get("pattern") if isinstance(recurrence.get("pattern"), dict) else None
+    if not pattern:
+        return LONGEST_REVIEW["once"]
+    kind, interval = pattern.get("type"), pattern.get("interval")
+    if isinstance(interval, bool) or not isinstance(interval, int) or interval < 1:
+        return LONGEST_REVIEW["once"]
+    if kind == "weekly":
+        return min(180, interval * 7 - 1)
+    if kind in ("absoluteMonthly", "relativeMonthly"):
+        if interval == 1:
+            return LONGEST_REVIEW["monthly"]
+        if interval == 3:
+            return LONGEST_REVIEW["quarterly"]
+        return min(180, interval * 28 - 1)
+    return LONGEST_REVIEW["once"]
+
+
 def update_plan(
     client,
     tenant,
@@ -786,37 +877,49 @@ def update_plan(
     duration=None,
     notify=None,
 ):
-    """Build a PATCH preview for updating an existing review definition in place."""
+    """Build a full-object PUT preview per Microsoft Graph v1.0 Update accessReviewScheduleDefinition."""
     review_id = guid(review_id)
     review = client.request("GET", f"{DEFINITIONS}/{review_id}")
     if guid(review.get("id")) != review_id:
         raise ReviewError("Graph returned a different review.")
-    payload = {}
+    changed = []
+    payload = {key: copy.deepcopy(review[key]) for key in WRITABLE_REVIEW_FIELDS if key in review}
+    payload["id"] = review_id
     if reviewers or reviewer_groups:
         payload["reviewers"] = _build_reviewers(reviewers, reviewer_groups)
+        changed.append("reviewers")
     if fallback_reviewers:
         payload["fallbackReviewers"] = _build_fallback_reviewers(fallback_reviewers)
+        changed.append("fallbackReviewers")
     if title is not None:
         payload["displayName"] = _validate_title(title)
-    settings = {}
-    if duration is not None:
-        if isinstance(duration, bool) or not isinstance(duration, int) or not 1 <= duration <= 180:
-            raise ReviewError("Review duration must be a whole number of days between 1 and 180.")
-        settings["instanceDurationInDays"] = duration
-    if notify is not None:
-        settings["mailNotificationsEnabled"] = bool(notify)
-        settings["reminderNotificationsEnabled"] = bool(notify)
-    if settings:
+        changed.append("displayName")
+    if duration is not None or notify is not None:
+        base_settings = payload.get("settings")
+        settings = copy.deepcopy(base_settings) if isinstance(base_settings, dict) else {}
+        if duration is not None:
+            limit = _max_duration_for_review(review)
+            if isinstance(duration, bool) or not isinstance(duration, int) or not 1 <= duration <= limit:
+                raise ReviewError(
+                    f"Review duration must be a whole number of days between 1 and {limit} for this schedule."
+                )
+            settings["instanceDurationInDays"] = duration
+            changed.append("settings.instanceDurationInDays")
+        if notify is not None:
+            settings["mailNotificationsEnabled"] = bool(notify)
+            settings["reminderNotificationsEnabled"] = bool(notify)
+            changed.append("settings.mailNotificationsEnabled")
         payload["settings"] = settings
-    if not payload:
+    if not changed:
         raise ReviewError(
             "Specify at least one change: --reviewer, --reviewer-group, --fallback-reviewer, "
             "--name, --duration, --notify, or --no-notify."
         )
     return {
         "tenant": tenant,
-        "method": "PATCH",
+        "method": "PUT",
         "path": f"{DEFINITIONS}/{review_id}",
+        "changes": changed,
         "payload": payload,
         "target": review,
     }
@@ -827,25 +930,28 @@ def _open_instance(client, review_id, instance_id=None):
     review = client.details(review_id)
     if guid(review.get("id")) != review_id:
         raise ReviewError("Graph returned a different review.")
-    instances = review.get("instances") or []
+    instances = [i for i in (review.get("instances") or []) if isinstance(i, dict)]
     if instance_id is not None:
         wanted = guid(instance_id)
         instance = next((i for i in instances if str(i.get("id", "")).lower() == wanted), None)
     else:
-        dated = [i for i in instances if isinstance(i.get("startDateTime"), str)]
-        instance = (
-            max(dated, key=lambda i: i["startDateTime"]) if dated else (instances[-1] if instances else None)
-        )
+        # Prefer currently open InProgress instances over future pre-created NotStarted instances.
+        active = [i for i in instances if str(i.get("status")) == "InProgress"]
+        pool = active or instances
+        dated = [i for i in pool if isinstance(i.get("startDateTime"), str)]
+        instance = max(dated, key=lambda i: i["startDateTime"]) if dated else (pool[-1] if pool else None)
     if instance is None:
         raise ReviewError("This review has no matching instance.")
     if str(instance.get("status")) != "InProgress":
-        raise ReviewError(f"Instance status is '{instance.get('status', '-')}', not InProgress.")
+        status = sanitize_text(instance.get("status", "-"))
+        raise ReviewError(f"Instance status is '{status}', not InProgress.")
     return review, instance, guid(instance.get("id"))
 
 
 def remind_plan(client, tenant, review_id, instance_id=None):
     """Build a preview for sending a reminder email to reviewers of an InProgress instance."""
     review, instance, inst_id = _open_instance(client, review_id, instance_id)
+    reviewers = review.get("reviewers")
     return {
         "tenant": tenant,
         "method": "POST",
@@ -857,7 +963,7 @@ def remind_plan(client, tenant, review_id, instance_id=None):
             "instanceId": inst_id,
             "status": instance.get("status"),
             "endDateTime": instance.get("endDateTime"),
-            "reviewers": len(review.get("reviewers") or []),
+            "reviewers": len(reviewers) if isinstance(reviewers, list) else 0,
         },
     }
 
@@ -865,6 +971,7 @@ def remind_plan(client, tenant, review_id, instance_id=None):
 def stop_plan(client, tenant, review_id, instance_id=None):
     """Build a preview for stopping an InProgress review instance early."""
     review, instance, inst_id = _open_instance(client, review_id, instance_id)
+    settings = review.get("settings") if isinstance(review.get("settings"), dict) else {}
     return {
         "tenant": tenant,
         "method": "POST",
@@ -876,6 +983,7 @@ def stop_plan(client, tenant, review_id, instance_id=None):
             "instanceId": inst_id,
             "status": instance.get("status"),
             "endDateTime": instance.get("endDateTime"),
+            "autoApply": bool(settings.get("autoApplyDecisionsEnabled")),
         },
     }
 
@@ -897,14 +1005,21 @@ def apply_plan(client, plan, phrase):
     """Apply the in-memory preview only, never an imported arbitrary JSON plan."""
     if phrase != confirmation(plan):
         raise ReviewError("Confirmation did not match. No change sent.")
-    if plan["method"] in ("DELETE", "PATCH"):
+    if plan["method"] in ("DELETE", "PUT", "PATCH"):
         current = client.request("GET", plan["path"])
         if current != plan["target"]:
             raise ReviewError("Review changed since preview. Generate a new plan.")
     elif plan.get("action") in ("sendReminder", "stop"):
         target = plan["target"]
         instances = client.instances(target["reviewId"])
-        current = next((i for i in instances if str(i.get("id", "")).lower() == target["instanceId"]), None)
+        current = next(
+            (
+                i
+                for i in instances
+                if isinstance(i, dict) and str(i.get("id", "")).lower() == target["instanceId"]
+            ),
+            None,
+        )
         if not current or str(current.get("status")) != "InProgress":
             raise ReviewError("Instance changed since preview. Generate a new plan.")
     return client.request(plan["method"], plan["path"], plan.get("payload"))
@@ -919,13 +1034,22 @@ class DemoClient(GraphClient):
     """Deterministic in-memory fixture. No HTTP session or credentials."""
 
     def __init__(self):
-        fixture = Path(__file__).with_name("examples") / "demo.json"
-        if not fixture.exists():  # pragma: no cover - wheel install fallback
-            fixture = Path(sys.prefix) / "share" / "entra-access-review" / "demo.json"
-        self.data = json.loads(fixture.read_text(encoding="utf-8"))
+        candidates = [
+            Path(__file__).with_name("examples") / "demo.json",
+            Path(sysconfig.get_path("data")) / "share" / "entra-access-review" / "demo.json",
+            Path(site.USER_BASE) / "share" / "entra-access-review" / "demo.json",
+            Path(sys.prefix) / "share" / "entra-access-review" / "demo.json",
+        ]
+        fixture = next((path for path in candidates if path.is_file()), None)
+        if fixture is None:  # pragma: no cover - broken installation
+            raise ReviewError("Could not locate offline demo fixture (demo.json).")
+        try:
+            self.data = json.loads(fixture.read_text(encoding="utf-8"))
+        except (OSError, ValueError):  # pragma: no cover - corrupt installation
+            raise ReviewError("Could not read offline demo fixture (demo.json).") from None
         self.created = 0
 
-    def request(self, method, path, payload=None):
+    def request(self, method, path, payload=None, *, idempotent=False):
         if path == DIRECTORY_GET_BY_IDS and method == "POST":
             wanted = {str(i).lower() for i in (payload or {}).get("ids", [])}
             found = [p for p in self.data.get("principals", []) if str(p.get("id", "")).lower() in wanted]
@@ -978,12 +1102,14 @@ class DemoClient(GraphClient):
         row = next((r for r in rows if r["id"] == path.rsplit("/", 1)[-1]), None)
         if row is None:
             raise ReviewError("Graph HTTP 404. Resource not found.")
-        if method == "PATCH":
-            patch = copy.deepcopy(payload or {})
-            if "settings" in patch and isinstance(row.get("settings"), dict):
-                row["settings"].update(patch.pop("settings"))
-            row.update(patch)
-            return copy.deepcopy(row)
+        if method == "PUT":
+            updated = copy.deepcopy(payload or {})
+            updated["id"] = row["id"]
+            if "status" in row and "status" not in updated:
+                updated["status"] = row["status"]
+            row.clear()
+            row.update(updated)
+            return None
         if method == "DELETE":
             rows.remove(row)
             return None

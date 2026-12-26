@@ -28,7 +28,7 @@ python app.py --demo delete 33333333-3333-4333-8333-333333333333 --dry-run
 
 Read commands show compact tables by default. Add `--json` after `overview`, `roles`, `reviews`, `coverage`, `assignments`, `details` or `decisions` to receive JSON with no banner; full IDs and fields are preserved. `--csv` on the list commands prints the table columns as CSV; cells that a spreadsheet could run as a formula are prefixed with a quote. `roles --search TEXT` filters by name and `roles --type builtin|custom` by kind; `reviews --status STATUS` and `reviews --role ROLE_UUID` filter definitions. `details` prints a summary and an instance table.
 
-`coverage` pairs each role definition with the review definitions whose scope query names that role UUID. `--gaps` lists only roles without one; `--fail-on-gaps` exits with status 2 when any role has none, which suits a scheduled check. `overview` shows the same picture as a one-screen summary. `--assignments` on either command counts direct active assignments per role, at the cost of one extra request per role, so the roles with the most unreviewed access come first.
+`coverage` pairs each role definition with the review definitions whose scope query names that role UUID. `--gaps` lists only roles without one; `--fail-on-gaps` exits with status 2 when any role has none, which suits a scheduled check. `overview` shows the same picture as a one-screen summary. `--assignments` on either command counts direct active assignments in a single bulk pass (falling back per role only if needed), and `--eligible` adds PIM eligible assignments in one bulk pass, so the roles with the most unreviewed access come first.
 
 `decisions REVIEW_ID` lists the decision items of the latest instance: principal, decision, recommendation, reviewer and justification. Use `--instance` for an earlier one and `--decision` to filter. The decision endpoint follows Microsoft's documentation and is exercised against the offline fixture; it has not been checked against a live tenant.
 
@@ -60,11 +60,11 @@ List commands (`roles`, `reviews`, `coverage`, `assignments`, `decisions`, `audi
 
 `--severity LEVEL` filters the list; `--fail-on LEVEL` exits with status 2 when a finding is at least that severe, before filtering. By default, findings are heuristics over review configuration without a hardcoded privileged-role list; pass `--policy FILE` (TOML or JSON, see [examples/policy.toml](../examples/policy.toml)) to classify your own critical (Tier-0) roles and record time-bounded risk exceptions. Active exceptions suppress matching findings; expired exceptions stop suppressing and emit `expired-exception`.
 
-`audit --checks` prints this catalogue with the check codes and makes no request. `--only CODE` and `--ignore CODE` (both repeatable) restrict which findings are reported and counted by `--fail-on`; an unknown code is an error. `audit --sarif` emits SARIF v2.1.0 JSON for GitHub Code Scanning or Azure DevOps (works with `--out` and `--force`).
+`audit --checks` prints this catalogue with the check codes and makes no request. `--only CODE` and `--ignore CODE` (both repeatable) restrict which findings are reported and counted by `--fail-on`; an unknown code is an error. `audit --sarif` emits SARIF v2.1.0 JSON for GitHub Code Scanning or Azure DevOps (works with `--out`, `--force`, `--sort`, `--desc` and `--limit`).
 
 ### One role, and the people who review
 
-`role ROLE_ID` gathers one role's definition, direct assignments (and PIM eligible assignments with `--eligible`), the reviews that name it, its next computed review date and its findings. It marks assignees who are also reviewers of that role. `--deep` adds the instance and decision checks, and `--resolve-names` resolves principal names and types via `/directoryObjects/getByIds`.
+`role ROLE_ID` gathers one role's definition, direct assignments (and PIM eligible assignments with `--eligible`), the reviews that name it, its next computed review date and its findings. It marks assignees who are also reviewers of that role. `--deep` adds the instance and decision checks, `--policy FILE` applies critical-role escalations and exceptions, and `--resolve-names` resolves principal names and types via `/directoryObjects/getByIds`.
 
 `reviewers` lists the users named directly as reviewers with the number of reviews each decides. `--deep` adds open decision items in in-progress instances (counted once per reviewer of that review) and display names where a decision record carries one; `--assignments` and `--eligible` detect reviewers who hold a reviewed role; `--resolve-names` resolves reviewer names directly without needing `--deep`. Reviewers given as groups or managers are not expanded.
 
@@ -84,7 +84,7 @@ Color is used only when standard output is a terminal. Set `NO_COLOR=1` to disab
 
 Use one role per create. Repeat `--reviewer USER_UUID` and/or `--reviewer-group GROUP_UUID` for 1–10 explicit reviewers, and optionally `--fallback-reviewer USER_UUID` (1–10). UUID syntax is checked locally; reviewer existence, eligibility and independence must be verified by the operator. The service can reject invalid reviewer objects. Automatic self-review and bulk creation remain unsupported.
 
-`create`, `update`, `remind`, `stop`, and `delete` are dry runs by default. Add `--apply` to print the complete plan and require an exact typed phrase (`POST <plan hash>`, `PATCH <plan hash>`, or `DELETE <plan hash>`). The hash covers the tenant, target and payload. A wrong phrase or EOF sends no write. `update` patches an existing definition in place without losing series history; `remind` calls `sendReminder` on an `InProgress` instance; `stop` closes an `InProgress` instance early; `delete` removes the **entire review series**. `update`, `delete`, `remind`, and `stop` reread the target immediately before applying and abort if it changed. This check is not atomic: Graph offers no transaction across preview and apply.
+`create`, `update`, `remind`, `stop`, and `delete` are dry runs by default. Add `--apply` to print the complete plan and require an exact typed phrase (`POST <plan hash>`, `PUT <plan hash>`, or `DELETE <plan hash>`). The hash covers the tenant, target and payload. A wrong phrase or EOF sends no write. `update` sends a full writable `PUT` per Microsoft Graph v1.0 (preserving schedule and safeguards; changes apply to future instances without losing series history); `remind` calls `sendReminder` on an `InProgress` instance; `stop` closes an `InProgress` instance early (and warns prominently when `autoApplyDecisionsEnabled` is ON, because Entra applies decisions automatically on stop); `delete` removes the **entire review series**. `update`, `delete`, `remind`, and `stop` reread the target immediately before applying and abort if it changed. This check is not atomic: Graph offers no transaction across preview and apply.
 
 `--notify` turns on the start email and reminders for reviewers; it is off by default and shown in the plan as `email ON` (`update` accepts `--notify` or `--no-notify`).
 
@@ -97,20 +97,19 @@ Schedules: one-time (default, seven days), weekly (three-day review), monthly, q
 Live mode is opt-in: omit `--demo`. Configure a Microsoft Entra app registration with minimum permissions and admin consent. Use `--cloud global|usgov|china` (or `AZURE_CLOUD`) for sovereign clouds and `--auth auto|secret|oidc|certificate|device-code` (or `AZURE_AUTH`) to choose authentication:
 
 - `secret`: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`.
-- `oidc`: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, plus `AZURE_FEDERATED_TOKEN`, `AZURE_FEDERATED_TOKEN_FILE`, or GitHub Actions OIDC (`ACTIONS_ID_TOKEN_REQUEST_URL` + `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, audience `api://AzureADTokenExchange`). See [examples/workflows/scheduled-audit.yml](../examples/workflows/scheduled-audit.yml).
+- `oidc`: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, plus `AZURE_FEDERATED_TOKEN`, `AZURE_FEDERATED_TOKEN_FILE`, or GitHub Actions OIDC (`ACTIONS_ID_TOKEN_REQUEST_URL` + `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, defaulting to `api://AzureADTokenExchange` for global, `api://AzureADTokenExchangeUSGov` for `usgov`, and `api://AzureADTokenExchangeChina` for `china`; override with `AZURE_FEDERATED_TOKEN_AUDIENCE`). See [examples/workflows/scheduled-audit.yml](../examples/workflows/scheduled-audit.yml).
 - `certificate`: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_CERTIFICATE_PATH` (PEM file; optional `AZURE_CLIENT_CERTIFICATE_THUMBPRINT` and `AZURE_CLIENT_CERTIFICATE_PASSWORD`; requires `pip install '.[cert]'`).
-- `device-code`: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` (interactive delegated operator sign-in; optional `AZURE_SCOPES` override).
+- `device-code`: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` (interactive delegated operator sign-in; requests least-privilege command scopes by default, or set `AZURE_SCOPES` to override).
 
-| Operation | Least permissions needed by this tool |
-| --- | --- |
-| `roles`, `assignments` (direct active) | `RoleManagement.Read.Directory` |
-| `--eligible` (PIM eligible assignments) | add `RoleEligibilitySchedule.Read.Directory` |
-| `reviews`, `details`, `decisions`, `schedule`, deletion preview | `AccessReview.Read.All` |
-| `overview`, `report`, `coverage`, `audit`, `role`, `reviewers`, `suggest`, `snapshot`, `diff` | `RoleManagement.Read.Directory` + `AccessReview.Read.All` (+ `RoleEligibilitySchedule.Read.Directory` with `--eligible`) |
-| `--resolve-names` (opt-in principal name/type lookup) | add `User.Read.All` / `Group.Read.All` (or `Directory.Read.All`) |
-| Creation preview (reads role definition) | `RoleManagement.Read.Directory`; the duplicate warning also needs `AccessReview.Read.All` and reports "Not checked" without it |
-| `create` | `RoleManagement.Read.Directory` + `AccessReview.ReadWrite.All` |
-| `update`, `remind`, `stop`, `delete` | `AccessReview.ReadWrite.All` |
+| Operation | Application permissions (secret / OIDC / cert) | Additional delegated scope (`--auth device-code`) |
+| --- | --- | --- |
+| `roles`, `assignments` (active & `--eligible`) | `RoleManagement.Read.Directory` | add `RoleEligibilitySchedule.Read.Directory` for `--eligible` |
+| `reviews`, `details`, `decisions`, `schedule`, deletion preview | `AccessReview.Read.All` | same |
+| `overview`, `report`, `coverage`, `audit`, `role`, `reviewers`, `suggest`, `snapshot`, `diff` | `RoleManagement.Read.Directory` + `AccessReview.Read.All` | add `RoleEligibilitySchedule.Read.Directory` for `--eligible` |
+| `--resolve-names` (opt-in principal name/type lookup) | add `User.Read.All` / `Group.Read.All` (or `Directory.Read.All`) | `Directory.Read.All` |
+| Creation preview (reads role definition) | `RoleManagement.Read.Directory`; the duplicate warning also needs `AccessReview.Read.All` and reports "Not checked" without it | same |
+| `create` | `RoleManagement.Read.Directory` + `AccessReview.ReadWrite.All` | same |
+| `update`, `remind`, `stop`, `delete` | `AccessReview.ReadWrite.All` | same |
 
 Use a separate read-only app registration for inspection. `AccessReview.ReadWrite.All` supersedes the read permission for writes. Do not grant `RoleManagement.ReadWrite.Directory` for these commands. Principal names/types are never fetched unless `--resolve-names` is explicitly passed. `snapshot` fetches direct active and PIM eligible assignments in bulk (one paginated pass each) rather than per-role queries, and `deepen` calls `/instances` directly without re-fetching definitions.
 
@@ -128,16 +127,16 @@ The payload follows Microsoft's [documented role scopes, example 12](https://lea
 
 These scopes do not claim coverage of service principals, group membership, Azure resource RBAC, or all indirect access. There is no hardcoded authoritative list of privileged roles; use `--policy FILE` if you want to designate your own critical roles.
 
-Automatic application of decisions, default decisions, email notifications and reminders are disabled by default. An administrator must apply completed review decisions separately. The CLI never applies decisions or changes accounts, group membership or role assignments.
+Automatic application of decisions, default decisions, email notifications and reminders are disabled by default on created reviews. An administrator must apply completed review decisions separately (and `stop` warns clearly before stopping any existing review that has `autoApplyDecisionsEnabled` enabled). The CLI never changes accounts, group membership or role assignments directly.
 
 ## Reliability and local security model
 
 - Connect/read timeouts: 5/30 seconds for authentication and Graph calls.
 - Pagination follows `@odata.nextLink`, rejects cycles and fails at 100 pages rather than returning partial results as complete.
-- Only the exact configured cloud's Graph HTTPS origin (`graph.microsoft.com`, `graph.microsoft.us`, or `microsoftgraph.chinacloudapi.cn`) and `/v1.0/` paths may receive the token. Redirects, cross-cloud links, unsafe next links, encoded or dot path segments and backslashes are rejected.
-- At most three attempts: explicit HTTP 429 responses respect `Retry-After` (seconds or HTTP date); GET also retries 502/503/504 and dropped connections or timeouts. Missing/invalid delay uses bounded backoff. Delays above 30 seconds cause an error instead of retrying too soon.
-- Writes (`POST`, `PATCH`, `DELETE`) are never replayed after network errors or 5xx. Their outcome can be unknown: inspect the review list before retrying to avoid duplicate creation. Authentication is not retried.
-- Errors expose HTTP status and a safe hint, never remote response bodies, tokens, exception URLs or client secrets. JSON and SARIF output escape terminal controls from remote names.
+- Only the exact configured cloud's Graph HTTPS origin (`graph.microsoft.com`, `graph.microsoft.us`, or `microsoftgraph.chinacloudapi.cn`) and `/v1.0/` paths may receive the token. Redirects, cross-cloud links, unsafe next links, encoded or dot path segments, control/whitespace characters and backslashes are rejected.
+- At most three attempts: explicit HTTP 429 responses respect `Retry-After` (seconds or HTTP date); GET and idempotent read-only POST (`/directoryObjects/getByIds`) also retry 502/503/504 and dropped connections or timeouts. Missing/invalid delay uses bounded backoff. Delays above 30 seconds cause an error instead of retrying too soon.
+- Mutating writes (`POST`, `PUT`, `PATCH`, `DELETE`) are never replayed after network errors or 5xx. Their outcome can be unknown: inspect the review list before retrying to avoid duplicate creation. Authentication is not retried (except transient 5xx during device-code polling).
+- Errors expose HTTP status and a safe hint, never remote response bodies, tokens, exception URLs or client secrets. Terminal, JSON and SARIF output escape terminal controls from remote names.
 
 This is a trusted-user terminal program with no HTTP listener, session cookies or shared web login. Its only HTML is the static `report` file, which carries a content security policy that blocks scripts and all network loads. Browser CSRF/XSS controls therefore do not apply. The OS account and app registration define the trust boundary; confirmation is an operator safeguard, not an authorization boundary against someone who can edit the Python code. Live output contains tenant data: protect redirected output and avoid publishing it.
 

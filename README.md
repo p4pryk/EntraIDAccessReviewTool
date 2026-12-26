@@ -14,7 +14,7 @@ A Python command-line tool for Microsoft Entra access reviews of directory roles
 | --- | --- | --- |
 | Roles, direct assignments, review definitions, instances and reviewer decisions, as tables, JSON or CSV. | Coverage per role, findings ranked by severity, upcoming review dates, and what changed since a saved baseline. | One review for one role, with explicit reviewers. Dry run by default; a write needs a typed phrase bound to that plan. |
 
-Everything except `create --apply` and `delete --apply` is read-only. The tool never changes role assignments, accounts or group memberships, and never applies review decisions.
+Everything except `create --apply`, `update --apply`, `remind --apply`, `stop --apply` and `delete --apply` is read-only. The tool never changes role assignments, accounts or group memberships; reviews it creates disable automatic decision application (and `stop` warns before stopping any existing review that has auto-apply turned on).
 
 ## Quick start
 
@@ -60,9 +60,9 @@ Put `--demo` before the command to try any of them offline. `python app.py COMMA
 | `assignments --role ID` | Direct active assignments of one role; add `--eligible` for PIM eligible and `--resolve-names` for display names. |
 | `reviews` | Review definitions with status and schedule. Filter with `--status` and `--role`. |
 | `coverage` | Each role matched to the reviews that name it. `--gaps` shows only unreviewed roles. |
-| `role ROLE_ID` | One role in full: active/eligible assignments, reviews, next review date, findings. |
+| `role ROLE_ID` | One role in full: active/eligible assignments, reviews, next review date, findings (`--policy` supported). |
 | `reviewers` | Reviewer workload: reviews per person, open items, roles they both hold and review. |
-| `details REVIEW_ID` | One review in full: role, scope, schedule, reviewers, safeguards, instances. |
+| `details REVIEW_ID` | One review in full: role, scope, schedule, reviewers, fallback reviewers, safeguards, instances. |
 | `decisions REVIEW_ID` | What reviewers decided in an instance, by whom and why. |
 | `audit` | Findings, most severe first, each with a next step. Supports `--policy FILE` and `--sarif`. |
 | `schedule` | When reviews open next, as a timeline and a table. |
@@ -72,9 +72,9 @@ Put `--demo` before the command to try any of them offline. `python app.py COMMA
 | `trend SNAPSHOT...` | Coverage and findings across several saved snapshots. |
 | `report` | A self-contained HTML or Markdown report. |
 | `create` | Preview a review for one role (users, `--reviewer-group`, `--fallback-reviewer`); `--apply` to confirm. |
-| `update REVIEW_ID` | Preview an in-place PATCH (reviewers, fallback, name, duration, notifications); `--apply` to confirm. |
+| `update REVIEW_ID` | Preview an in-place `PUT` (reviewers, fallback, name, duration, notifications; applies to future instances); `--apply` to confirm. |
 | `remind REVIEW_ID` | Preview sending reminder emails for an `InProgress` instance; `--apply` to confirm. |
-| `stop REVIEW_ID` | Preview stopping an `InProgress` instance early; `--apply` to confirm. |
+| `stop REVIEW_ID` | Preview stopping an `InProgress` instance early (warns if auto-apply is enabled); `--apply` to confirm. |
 | `delete REVIEW_ID` | Preview deletion of an entire review series; `--apply` to confirm. |
 
 Options shared by the list commands:
@@ -86,7 +86,7 @@ Options shared by the list commands:
 | `--sort COLUMN`, `--desc`, `--limit N` | Order and trim rows by a column title, for example `--sort "role id"`. |
 | `--wide` | Never shorten long cells. |
 | `--assignments`, `--eligible`, `--deep` | Collect active assignments (bulk), PIM eligible assignments, or instances and decisions. |
-| `--policy FILE` | Apply a TOML/JSON policy file for critical (Tier-0) roles and time-bounded exceptions (`overview`, `audit`, `report`, `snapshot`, `diff`). |
+| `--policy FILE` | Apply a TOML/JSON policy file for critical (Tier-0) roles and time-bounded exceptions (`overview`, `audit`, `role`, `report`, `snapshot`, `diff`). |
 | `--resolve-names` | Opt-in principal display name & type resolution via `/directoryObjects/getByIds` (`assignments`, `role`, `reviewers`). |
 
 Global flags before the command: `--demo`, `--cloud global|usgov|china`, `--auth auto|secret|oidc|certificate|device-code`, and `--color auto|always|never` (`NO_COLOR=1` also disables color).
@@ -173,7 +173,7 @@ python app.py --demo create \
 | `--name` | review name | `Review: <role name>` |
 | `--notify` | email reviewers at the start and send reminders | off |
 
-Add `--apply` and the tool prints the plan again and asks you to type a phrase such as `POST 6dc91d1e188d`. The phrase is a hash of the tenant, the target and the payload, so it only confirms the plan you just read. A wrong phrase sends nothing. `update`, `delete`, `remind` and `stop` reread the target just before applying and abort if it changed.
+Add `--apply` and the tool prints the plan again and asks you to type a phrase such as `POST 6dc91d1e188d` or `PUT ...`. The phrase is a hash of the tenant, the target and the payload, so it only confirms the plan you just read. A wrong phrase sends nothing. `update`, `delete`, `remind` and `stop` reread the target just before applying and abort if it changed.
 
 Reviews created by this tool have automatic application of decisions and default decisions turned off. Email notifications are off unless you add `--notify`.
 
@@ -205,20 +205,19 @@ python app.py audit --assignments --eligible --deep --policy examples/policy.tom
 Leave out `--demo`. Choose an authentication mode with `--auth` (default `auto`) and optionally a sovereign cloud with `--cloud global|usgov|china`:
 
 - **Client secret (`--auth secret`)**: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`.
-- **OIDC / Federated Identity Credentials (`--auth oidc`)**: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, plus `AZURE_FEDERATED_TOKEN`, `AZURE_FEDERATED_TOKEN_FILE`, or GitHub Actions `ACTIONS_ID_TOKEN_REQUEST_URL` / `ACTIONS_ID_TOKEN_REQUEST_TOKEN`. No static secret required.
+- **OIDC / Federated Identity Credentials (`--auth oidc`)**: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, plus `AZURE_FEDERATED_TOKEN`, `AZURE_FEDERATED_TOKEN_FILE`, or GitHub Actions `ACTIONS_ID_TOKEN_REQUEST_URL` / `ACTIONS_ID_TOKEN_REQUEST_TOKEN` (uses per-cloud audience by default; override with `AZURE_FEDERATED_TOKEN_AUDIENCE`). No static secret required.
 - **Certificate (`--auth certificate`)**: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_CERTIFICATE_PATH` (PEM file; requires optional `pip install '.[cert]'`).
-- **Interactive device code (`--auth device-code`)**: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` (delegated operator sign-in, no secret).
+- **Interactive device code (`--auth device-code`)**: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` (delegated operator sign-in, no secret; requests only the scopes needed by the command, or set `AZURE_SCOPES`).
 
-Grant application permissions with admin consent, and no more than the work needs:
+Grant permissions with admin consent, and no more than the work needs:
 
-| You want to | Application permissions |
-| --- | --- |
-| List roles and direct active assignments | `RoleManagement.Read.Directory` |
-| Include PIM eligible assignments (`--eligible`) | add `RoleEligibilitySchedule.Read.Directory` |
-| Read reviews, instances, decisions and the schedule | `AccessReview.Read.All` |
-| Run `overview`, `coverage`, `audit`, `report`, `snapshot`, `diff` | `RoleManagement.Read.Directory` + `AccessReview.Read.All` (+ `RoleEligibilitySchedule.Read.Directory` with `--eligible`) |
-| Resolve principal names (`--resolve-names`, opt-in) | add `User.Read.All` / `Group.Read.All` (or `Directory.Read.All`) |
-| Create, update, remind, stop or delete a review | `AccessReview.ReadWrite.All`, plus `RoleManagement.Read.Directory` to create |
+| You want to | Application permissions (secret / OIDC / cert) | Additional delegated scope (`--auth device-code`) |
+| --- | --- | --- |
+| List roles, active and PIM eligible assignments | `RoleManagement.Read.Directory` | add `RoleEligibilitySchedule.Read.Directory` for `--eligible` |
+| Read reviews, instances, decisions and the schedule | `AccessReview.Read.All` | same |
+| Run `overview`, `coverage`, `audit`, `report`, `snapshot`, `diff` | `RoleManagement.Read.Directory` + `AccessReview.Read.All` | add `RoleEligibilitySchedule.Read.Directory` for `--eligible` |
+| Resolve principal names (`--resolve-names`, opt-in) | add `User.Read.All` / `Group.Read.All` (or `Directory.Read.All`) | `Directory.Read.All` |
+| Create, update, remind, stop or delete a review | `AccessReview.ReadWrite.All`, plus `RoleManagement.Read.Directory` to create | same |
 
 A separate read-only app registration is enough for everything except `--apply`. Credentials are never read from arguments and never written to disk. The [operating guide](docs/operations.md) covers setup, licensing, review scopes, every finding and the network behavior in detail.
 
@@ -241,7 +240,7 @@ A separate read-only app registration is enough for everything except `--apply`.
 
 ## Development
 
-**174 automated tests, 99% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks formatting, runtime dependency advisories and secrets. [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml)
+**179 automated tests, 98% statement coverage.** GitHub Actions runs them on Python 3.11, 3.12 and 3.13 on Linux and Windows, and also checks formatting, runtime dependency advisories and secrets. [CI runs](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml)
 
 ```bash
 python -m pip install -r requirements-dev.txt

@@ -2,8 +2,8 @@
 # Copy to .github/workflows/scheduled-audit.yml and configure:
 #   - Repository/Environment variables: AZURE_TENANT_ID, AZURE_CLIENT_ID
 #   - Federated Identity Credential on the read-only Entra app registration matching this repo/branch
-#   - Application permissions: RoleManagement.Read.Directory, AccessReview.Read.All
-#     (plus RoleEligibilitySchedule.Read.Directory for --eligible)
+#   - Application permissions: RoleManagement.Read.Directory (covers active + PIM eligible),
+#     AccessReview.Read.All
 
 name: Scheduled Entra Access Review Audit
 
@@ -36,21 +36,27 @@ jobs:
 
       - name: Run audit and export SARIF
         id: audit
-        continue-on-error: true
         run: |
+          set +e
           entra-review --auth oidc audit \
             --assignments --eligible --deep \
-            --sarif --out audit.sarif \
+            --sarif --out audit.sarif --force \
             --fail-on high
+          rc=$?
+          set -e
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+            exit "$rc"
+          fi
 
       - name: Upload SARIF to GitHub Code Scanning
-        if: always() && hashFiles('audit.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
+        if: ${{ !cancelled() && hashFiles('audit.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
         with:
           sarif_file: audit.sarif
 
       - name: Generate HTML report and JSON snapshot
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           entra-review --auth oidc report \
             --assignments --eligible --deep \
@@ -60,8 +66,8 @@ jobs:
             --out snapshot.json --force
 
       - name: Upload report and snapshot artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: entra-access-review-report
           retention-days: 30
@@ -70,5 +76,5 @@ jobs:
             snapshot.json
 
       - name: Fail job if high-severity findings were detected
-        if: steps.audit.outcome == 'failure'
+        if: ${{ steps.audit.outputs.exit_code == '2' }}
         run: exit 1

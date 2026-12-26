@@ -61,7 +61,6 @@ def role_findings(row, today):
     name, role_id = role.get("displayName", "Unnamed role"), role.get("id", "-")
     active = row.get("assignments")
     eligible = row.get("eligibleAssignments")
-    counted = active is not None or eligible is not None
     total = (active or 0) + (eligible or 0)
     if not row["covered"]:
         if total:
@@ -83,14 +82,21 @@ def role_findings(row, today):
                 detail,
                 "Preview a review with: create --role ROLE_ID --reviewer USER_UUID",
             )
-        elif not counted:
+        elif active is None:
+            # Direct active assignments were not counted; even if eligible == 0, do not downgrade to empty.
+            detail = (
+                "No review definition names this role. No PIM eligible assignments found; "
+                "direct active assignments were not counted."
+                if eligible is not None
+                else "No review definition names this role. Assignments were not counted."
+            )
             yield finding(
                 "medium",
                 "unreviewed-role",
                 "Role has no review",
                 name,
                 role_id,
-                "No review definition names this role. Assignments were not counted.",
+                detail,
                 "Run again with --assignments to rank this gap, then preview a review.",
             )
         else:
@@ -168,7 +174,8 @@ def review_findings(review, principals, today):
             "A single reviewer decides every item; absence blocks the whole review.",
             "Add a second reviewer with: update REVIEW_ID --reviewer USER_UUID --reviewer SECOND_UUID",
         )
-    conflicted = sorted(set(users) & set(principals or []))
+    held = {str(p).lower() for p in (principals or [])}
+    conflicted = sorted(set(users) & held)
     if conflicted:
         yield found(
             "medium",
@@ -215,9 +222,11 @@ def audit(data, today):
     ):
         findings.extend(role_findings(row, today))
         for review in row["reviews"]:
-            principals.setdefault(str(review.get("id")), []).extend(row.get("principals") or [])
+            principals.setdefault(str(review.get("id")).lower(), []).extend(
+                str(p).lower() for p in (row.get("principals") or [])
+            )
     for review in data["reviews"]:
-        findings.extend(review_findings(review, principals.get(str(review.get("id"))), today))
+        findings.extend(review_findings(review, principals.get(str(review.get("id")).lower()), today))
     findings.sort(key=lambda item: SEVERITIES.index(item["severity"]))
     return findings
 
@@ -227,7 +236,9 @@ def worst(findings, threshold):
     a snapshot written by a newer version) never trigger it."""
     limit = SEVERITIES.index(threshold)
     return any(
-        item.get("severity") in SEVERITIES and SEVERITIES.index(item["severity"]) <= limit
+        isinstance(item.get("severity"), str)
+        and item["severity"] in SEVERITIES
+        and SEVERITIES.index(item["severity"]) <= limit
         for item in findings
     )
 
@@ -247,7 +258,11 @@ def compare(old, new, old_findings, new_findings):
     new_reviews = {str(r.get("id")): r for r in new.get("reviews", [])}
 
     def key(item):
-        return (item.get("code"), item.get("subjectId"))
+        code = str(item.get("code"))
+        subj_id = str(item.get("subjectId"))
+        if code == "expired-exception":
+            return (code, str(item.get("subject")), subj_id)
+        return (code, subj_id)
 
     old_keys, new_keys = {key(f) for f in old_findings}, {key(f) for f in new_findings}
     return {
@@ -287,15 +302,15 @@ def compare(old, new, old_findings, new_findings):
 
 
 CHECKS = {
-    "unreviewed-assignments": ("high", "Assigned role has no review", "--assignments"),
+    "unreviewed-assignments": ("high", "Assigned role has no review", "--assignments/--eligible"),
     "unreviewed-role": ("medium", "Role has no review (assignments not counted)", ""),
-    "unreviewed-empty-role": ("low", "Unassigned role has no review", "--assignments"),
+    "unreviewed-empty-role": ("low", "Unassigned role has no review", "--assignments/--eligible"),
     "stale-coverage": ("medium", "Coverage is historical", ""),
     "default-decision": ("high/medium", "Unreviewed access is decided automatically", ""),
     "auto-apply": ("low", "Decisions are applied automatically", ""),
     "self-review": ("medium", "Principals review their own access", ""),
     "single-reviewer": ("low", "One reviewer only", ""),
-    "reviewer-holds-role": ("medium", "Reviewer holds the role under review", "--assignments"),
+    "reviewer-holds-role": ("medium", "Reviewer holds the role under review", "--assignments/--eligible"),
     "overdue-decisions": ("high", "Review period ended with open decisions", "--deep"),
     "pending-decisions": ("medium", "Decisions still pending", "--deep"),
     "denied-not-applied": ("high", "Denied access was not removed", "--deep"),
@@ -317,7 +332,9 @@ def reviewer_load(data):
     principals = {}
     for row in data["coverage"]:
         for review in row["reviews"]:
-            principals.setdefault(str(review.get("id")), set()).update(row.get("principals") or [])
+            principals.setdefault(str(review.get("id")).lower(), set()).update(
+                str(p).lower() for p in (row.get("principals") or [])
+            )
     names, load = {}, {}
     for review in data["reviews"]:
         for item in review.get("latestDecisions") or []:
@@ -334,7 +351,7 @@ def reviewer_load(data):
             )
             entry["reviews"].append(review.get("displayName", "-"))
             entry["open"] += pending
-            entry["conflicts"] += user in principals.get(str(review.get("id")), ())
+            entry["conflicts"] += user in principals.get(str(review.get("id")).lower(), ())
     rows = sorted(load.values(), key=lambda entry: (-entry["open"], -len(entry["reviews"]), entry["id"]))
     for entry in rows:
         entry["count"] = len(entry["reviews"])
@@ -349,8 +366,9 @@ def trend(snapshots):
         covered = sum(bool(row.get("covered")) for row in coverage_rows)
         counts = {level: 0 for level in SEVERITIES}
         for item in saved["findings"]:
-            if item.get("severity") in counts:
-                counts[item["severity"]] += 1
+            sev = item.get("severity")
+            if isinstance(sev, str) and sev in counts:
+                counts[sev] += 1
         rows.append(
             {
                 "taken": str(saved.get("taken", "-")),

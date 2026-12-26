@@ -11,6 +11,7 @@ from datetime import date, datetime, timezone
 from entra_access_review import (
     AUTH_MODES,
     CLOUDS,
+    LONGEST_REVIEW,
     ROLES,
     DemoClient,
     GraphClient,
@@ -24,10 +25,12 @@ from entra_access_review import (
     env_guid,
     get_token,
     guid,
+    read_limited_text,
     remind_plan,
     reviews_for_role,
     role_kind,
     safe_json,
+    sanitize_text,
     scope_text,
     schedule_label,
     stop_plan,
@@ -224,7 +227,7 @@ def parser():
     report.add_argument(
         "--deep", action="store_true", help="Add each review's latest instance and decision progress"
     )
-    for command in (overview, checks, keep, delta, report):
+    for command in (overview, checks, keep, delta, report, dossier):
         command.add_argument(
             "--policy", metavar="FILE", help="TOML/JSON policy file for critical roles and exceptions"
         )
@@ -260,7 +263,7 @@ def parser():
         "--notify", action="store_true", help="Email reviewers at start and send reminders (default: off)"
     )
     update = commands.add_parser(
-        "update", help="Preview an in-place PATCH of ONE review definition; dry-run by default"
+        "update", help="Preview an in-place PUT of ONE review definition; dry-run by default"
     )
     update.add_argument("review_id", type=guid)
     update.add_argument("--reviewer", action="append", type=guid, help="Replace reviewers with user UUID(s)")
@@ -384,7 +387,7 @@ def role_of(review):
 
 
 def day(value):
-    return str(value)[:10] if value else "-"
+    return text(str(value)[:10]) if value else "-"
 
 
 def review_details(review, color):
@@ -392,6 +395,7 @@ def review_details(review, color):
     recurrence = settings.get("recurrence") if isinstance(settings.get("recurrence"), dict) else {}
     span = recurrence.get("range") if isinstance(recurrence.get("range"), dict) else {}
     reviewers = review.get("reviewers") if isinstance(review.get("reviewers"), list) else []
+    fallbacks = review.get("fallbackReviewers") if isinstance(review.get("fallbackReviewers"), list) else []
     status = text(review.get("status", "-"))
     scope = review.get("scope") if isinstance(review.get("scope"), dict) else {}
     print(paint(text(review.get("displayName", "Unnamed review")), "bold", color))
@@ -409,6 +413,11 @@ def review_details(review, color):
     for reviewer in reviewers:
         if isinstance(reviewer, dict):
             field("", text(reviewer.get("query", "-")), color)
+    if fallbacks:
+        field("Fallback", f"{len(fallbacks)} fallback reviewer(s)", color)
+        for fallback in fallbacks:
+            if isinstance(fallback, dict):
+                field("", text(fallback.get("query", "-")), color)
     if settings:
 
         def flag(key):
@@ -451,21 +460,21 @@ def plan_summary(plan, color=False, existing=None):
     field("Tenant", plan["tenant"], color)  # local value: a validated UUID or the demo label
     if plan["method"] == "DELETE":
         field("Effect", "Delete the entire review series and its definition.", color, "red")
-    elif plan["method"] == "PATCH":
+    elif plan["method"] in ("PUT", "PATCH"):
         field(
             "Effect",
-            "Update the existing review definition in place (keeps series history).",
+            "Update review definition via PUT (applies to future instances; keeps series history).",
             color,
             "yellow",
         )
-        changed = ", ".join(sorted(payload))
-        field("Fields", text(changed), color)
-        if "reviewers" in payload:
+        changed = plan.get("changes") or sorted(payload)
+        field("Fields", text(", ".join(changed)), color)
+        if "reviewers" in changed and isinstance(payload.get("reviewers"), list):
             users = sum(str(r.get("query", "")).startswith("/users/") for r in payload["reviewers"])
             groups = len(payload["reviewers"]) - users
             parts = ([f"{users} user(s)"] if users else []) + ([f"{groups} group(s)"] if groups else [])
             field("Reviewers", ", ".join(parts), color)
-        if "fallbackReviewers" in payload:
+        if "fallbackReviewers" in changed and isinstance(payload.get("fallbackReviewers"), list):
             field("Fallback", f"{len(payload['fallbackReviewers'])} explicit user(s)", color)
     elif plan.get("action") == "sendReminder":
         field("Effect", "Send reminder emails to reviewers for this InProgress instance.", color, "cyan")
@@ -476,6 +485,20 @@ def plan_summary(plan, color=False, existing=None):
         field("Effect", "Stop this InProgress review instance early.", color, "yellow")
         field("Instance", text(target.get("instanceId", "-")), color)
         field("Ends", day(target.get("endDateTime")), color)
+        if target.get("autoApply"):
+            field(
+                "Safeguards",
+                "WARNING: autoApplyDecisionsEnabled is ON — stopping applies decisions automatically!",
+                color,
+                "red",
+            )
+        else:
+            field(
+                "Safeguards",
+                "Auto-apply is OFF; decisions will not be applied automatically.",
+                color,
+                "green",
+            )
     else:
         settings = payload["settings"]
         recurrence = settings["recurrence"]
@@ -530,8 +553,8 @@ def meter(done, total, color, tone="green", width=20):
     return paint(full * filled, tone, color) + paint(rest * (width - filled), "dim", color)
 
 
-def emit(args, raw, shown, columns, color, noun, note=None):
-    """One place for sorting, limiting and the three output modes of every list command."""
+def order_rows(args, raw, shown, columns):
+    """Apply --sort, --desc and --limit consistently across all list and SARIF outputs."""
     pairs = list(zip(raw, shown, strict=True))
     if getattr(args, "sort", None):
         wanted = args.sort.casefold().replace("_", " ").strip()
@@ -557,7 +580,12 @@ def emit(args, raw, shown, columns, color, noun, note=None):
         if limit < 1:
             raise ReviewError("--limit must be at least 1.")
         pairs = pairs[:limit]
-    raw, shown = [pair[0] for pair in pairs], [pair[1] for pair in pairs]
+    return [pair[0] for pair in pairs], [pair[1] for pair in pairs]
+
+
+def emit(args, raw, shown, columns, color, noun, note=None):
+    """One place for sorting, limiting and the three output modes of every list command."""
+    raw, shown = order_rows(args, raw, shown, columns)
     out = getattr(args, "out", None)
     if machine(args):
         if args.json:
@@ -656,9 +684,9 @@ def show_role(args, client, color):
     matching = reviews_for_role(client.reviews(), role_id)
     if args.deep:
         deepen(client, matching)
-    active_principals = {str(a.get("principalId")) for a in assigned if a.get("principalId")}
+    active_principals = {str(a.get("principalId")).lower() for a in assigned if a.get("principalId")}
     elig_principals = (
-        {str(a.get("principalId")) for a in eligible if a.get("principalId")}
+        {str(a.get("principalId")).lower() for a in eligible if a.get("principalId")}
         if eligible is not None
         else set()
     )
@@ -674,7 +702,7 @@ def show_role(args, client, color):
         row["eligibleAssignments"] = len(eligible)
         row["eligiblePrincipals"] = sorted(elig_principals)
     data = {"roles": [role], "reviews": matching, "coverage": [row]}
-    findings = audit(data, today(args))
+    findings, suppressed = evaluate_findings(data, args)
     ahead = upcoming(matching, today(args), 365)
     if args.json:
         extra = {"assignmentList": assigned, "findings": findings, "upcoming": [r["opens"] for r in ahead]}
@@ -684,7 +712,7 @@ def show_role(args, client, color):
             extra["resolvedPrincipals"] = resolved
         print(safe_json({**data, **extra}))
         return
-    reviewers = {user for review in matching for user in reviewer_ids(review)}
+    reviewers = {user.lower() for review in matching for user in reviewer_ids(review)}
     print(paint(text(role.get("displayName", "Unnamed role")), "bold", color))
     field("Role ID", role_id, color)
     field("Type", role_kind(role) or "-", color)
@@ -702,7 +730,9 @@ def show_role(args, client, color):
             **a,
             "principalName": format_principal(resolved.get(str(a.get("principalId", "")).lower())),
             "principalType": (resolved.get(str(a.get("principalId", "")).lower()) or {}).get("type", "-"),
-            "note": "also a reviewer of this role" if str(a.get("principalId")) in reviewers else "-",
+            "note": "also a reviewer of this role"
+            if str(a.get("principalId", "")).lower() in reviewers
+            else "-",
         }
         for a in assigned
     ]
@@ -722,7 +752,9 @@ def show_role(args, client, color):
                 "principalName": format_principal(resolved.get(str(a.get("principalId", "")).lower())),
                 "principalType": (resolved.get(str(a.get("principalId", "")).lower()) or {}).get("type", "-"),
                 "expires": day(a.get("endDateTime")) if a.get("endDateTime") else "permanent",
-                "note": "also a reviewer of this role" if str(a.get("principalId")) in reviewers else "-",
+                "note": "also a reviewer of this role"
+                if str(a.get("principalId", "")).lower() in reviewers
+                else "-",
             }
             for a in eligible
         ]
@@ -754,6 +786,10 @@ def show_role(args, client, color):
     for item in findings:
         tag = paint(item["severity"].upper().ljust(7), SEVERITY_COLORS[item["severity"]], color)
         print(f"  {tag} {text(item['title'])}: {text(item['detail'])}")
+    if suppressed:
+        print(
+            paint(f"\n{len(suppressed)} finding(s) suppressed by active policy exception(s).", "dim", color)
+        )
     if not args.deep:
         print(paint("\nAdd --deep to check instances and decisions.", "dim", color))
 
@@ -766,8 +802,9 @@ def show_reviewers(args, client, color):
         resolved = client.resolve_principals([row["id"] for row in rows])
         for row in rows:
             info = resolved.get(str(row["id"]).lower())
-            if info:
-                row["name"] = format_principal(info)
+            name = format_principal(info)
+            if name != "-":
+                row["name"] = name
     shown = [{**row, "list": ", ".join(str(name) for name in row["reviews"])} for row in rows]
     columns = [
         ("REVIEWER", "name", 34 if args.resolve_names else 26),
@@ -852,14 +889,6 @@ def show_audit(args, client, tenant, color):
     failed = bool(args.fail_on) and worst(findings, args.fail_on)
     if args.severity:
         findings = [f for f in findings if SEVERITIES.index(f["severity"]) <= SEVERITIES.index(args.severity)]
-    if getattr(args, "sarif", False):
-        body = safe_json(sarif_report(findings, version=__version__, tenant=tenant)) + "\n"
-        if args.out:
-            save(args.out, body, args.force)
-            print(f"Wrote {len(findings)} finding(s) as SARIF to {args.out}", file=sys.stderr)
-        else:
-            print(body, end="")
-        return 2 if failed else 0
     columns = [
         ("SEVERITY", "severity", 8),
         ("FINDING", "title", 44),
@@ -868,6 +897,25 @@ def show_audit(args, client, tenant, color):
         ("DETAIL", "detail", 200),
         ("ACTION", "action", 200),
     ]
+    if getattr(args, "sarif", False):
+        findings, _ = order_rows(args, findings, findings, columns)
+        body = (
+            safe_json(
+                sarif_report(
+                    findings,
+                    version=__version__,
+                    tenant=tenant,
+                    artifact_uri=getattr(args, "policy", None),
+                )
+            )
+            + "\n"
+        )
+        if args.out:
+            save(args.out, body, args.force)
+            print(f"Wrote {len(findings)} finding(s) as SARIF to {args.out}", file=sys.stderr)
+        else:
+            print(body, end="")
+        return 2 if failed else 0
     if machine(args) or args.sort or args.limit is not None:
         emit(
             args,
@@ -901,10 +949,79 @@ def show_audit(args, client, tenant, color):
     return 2 if failed else 0
 
 
+def _valid_iso_date(value):
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except (TypeError, ValueError):
+        return False
+
+
 def precheck(args):
     """Validate local options before authentication or any Graph request."""
-    if args.command == "create" and not (args.reviewer or args.reviewer_group):
-        raise ReviewError("Specify at least one --reviewer or --reviewer-group UUID.")
+    if args.command == "audit":
+        if args.checks and args.sarif:
+            raise ReviewError("--sarif cannot be used with --checks.")
+        select([], args.only, args.ignore)
+    if args.command == "diff" and args.other:
+        if any((args.policy, args.assignments, args.eligible, args.deep)):
+            raise ReviewError(
+                "--with compares two saved snapshots and cannot be combined with "
+                "--policy, --assignments, --eligible or --deep."
+            )
+    if args.command == "create":
+        total = len(set(args.reviewer or [])) + len(set(args.reviewer_group or []))
+        if not 1 <= total <= 10:
+            raise ReviewError("Specify 1–10 explicit --reviewer or --reviewer-group UUIDs.")
+        if args.fallback_reviewer and len(set(args.fallback_reviewer)) > 10:
+            raise ReviewError("Specify 1–10 explicit fallback reviewer user UUIDs.")
+        if args.name is not None and (
+            not 1 <= len(args.name.strip()) <= 120 or any(ord(ch) < 32 or ord(ch) == 127 for ch in args.name)
+        ):
+            raise ReviewError("Review name must contain 1–120 printable characters.")
+        start = args.start or today(args)
+        if not _valid_iso_date(start):
+            raise ReviewError("Start date must use YYYY-MM-DD.")
+        if start < today(args):
+            raise ReviewError("Start date cannot be in the past.")
+        if args.end is not None:
+            if args.frequency == "once":
+                raise ReviewError("One-time reviews do not take an end date.")
+            if not _valid_iso_date(args.end):
+                raise ReviewError("End date must use YYYY-MM-DD.")
+            if args.end <= start:
+                raise ReviewError("End date must be after start date.")
+        if args.duration is not None and not 1 <= args.duration <= LONGEST_REVIEW[args.frequency]:
+            raise ReviewError(
+                f"Duration for a {args.frequency} review must be 1–{LONGEST_REVIEW[args.frequency]} days."
+            )
+    if args.command == "update":
+        has_change = any(
+            (
+                args.reviewer,
+                args.reviewer_group,
+                args.fallback_reviewer,
+                args.name is not None,
+                args.duration is not None,
+                args.notify is not None,
+            )
+        )
+        if not has_change:
+            raise ReviewError(
+                "Specify at least one change (--reviewer, --reviewer-group, "
+                "--fallback-reviewer, --name, --duration, or --notify/--no-notify)."
+            )
+        if (args.reviewer or args.reviewer_group) and (
+            len(set(args.reviewer or [])) + len(set(args.reviewer_group or [])) > 10
+        ):
+            raise ReviewError("Specify 1–10 explicit --reviewer or --reviewer-group UUIDs.")
+        if args.fallback_reviewer and len(set(args.fallback_reviewer)) > 10:
+            raise ReviewError("Specify 1–10 explicit fallback reviewer user UUIDs.")
+        if args.name is not None and (
+            not 1 <= len(args.name.strip()) <= 120 or any(ord(ch) < 32 or ord(ch) == 127 for ch in args.name)
+        ):
+            raise ReviewError("Review name must contain 1–120 printable characters.")
+        if args.duration is not None and not 1 <= args.duration <= 180:
+            raise ReviewError("Duration must be between 1 and 180 days.")
     policy_path = getattr(args, "policy", None)
     if policy_path:
         load_policy(policy_path)
@@ -1018,21 +1135,30 @@ def baseline(args, client, tenant):
 
 def load_baseline(path):
     try:
-        if Path(path).stat().st_size > 50_000_000:
+        loaded = json.loads(read_limited_text(path, 50_000_000, "snapshot file"))
+        if not isinstance(loaded, dict):
             raise ValueError
-        loaded = json.loads(Path(path).read_text(encoding="utf-8"))
         data = loaded["data"]
+        if not isinstance(data, dict):
+            raise ValueError
         valid = (
             loaded["format"] == "entra-access-review-snapshot/1"
             and isinstance(loaded["findings"], list)
             and all(isinstance(data[key], list) for key in ("roles", "reviews", "coverage"))
             and all(isinstance(r, dict) and isinstance(r.get("role"), dict) for r in data["coverage"])
             and all(isinstance(item, dict) for item in [*data["reviews"], *loaded["findings"]])
+            and all(
+                all(
+                    item.get(field) is None or isinstance(item.get(field), str)
+                    for field in ("code", "severity", "subject", "subjectId", "title")
+                )
+                for item in loaded["findings"]
+            )
         )
         if not valid:
             raise ValueError
         return loaded
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+    except (ReviewError, OSError, ValueError, KeyError, TypeError, RecursionError):
         raise ReviewError(
             "Could not read a snapshot from that file. Create one with: snapshot --out FILE"
         ) from None
@@ -1158,8 +1284,8 @@ def show_overview(data, color, demo, findings=()):
     if not missing:
         print(paint("Every role is named by at least one review definition.", "green", color))
         return
-    counted = any("assignments" in row for row in missing)
-    has_eligible = any("eligibleAssignments" in row for row in missing)
+    counted = any(row.get("assignments") is not None for row in missing)
+    has_eligible = any(row.get("eligibleAssignments") is not None for row in missing)
     missing.sort(key=lambda row: -((row.get("assignments") or 0) + (row.get("eligibleAssignments") or 0)))
     columns = [("ROLE", "displayName", 38)]
     columns += [("ASSIGNMENTS", "assignments", 11)] if counted else []
@@ -1344,6 +1470,38 @@ def change(args, client, tenant, color, input_fn):
         print(safe_json(result))
 
 
+def device_code_scopes(args, graph_origin):
+    """Least-privilege delegated Microsoft Graph scopes for --auth device-code."""
+    cmd = args.command
+    perms = []
+    if cmd in (
+        "overview",
+        "roles",
+        "coverage",
+        "assignments",
+        "audit",
+        "role",
+        "reviewers",
+        "suggest",
+        "snapshot",
+        "diff",
+        "report",
+        "create",
+    ):
+        perms.append("RoleManagement.Read.Directory")
+    if getattr(args, "eligible", False):
+        perms.append("RoleEligibilitySchedule.Read.Directory")
+    if cmd in ("create", "update", "remind", "stop", "delete"):
+        perms.append(
+            "AccessReview.ReadWrite.All" if getattr(args, "apply", False) else "AccessReview.Read.All"
+        )
+    elif cmd not in ("roles", "assignments"):
+        perms.append("AccessReview.Read.All")
+    if getattr(args, "resolve_names", False):
+        perms.append("Directory.Read.All")
+    return " ".join(f"{graph_origin}/{perm}" for perm in perms)
+
+
 def main(argv=None, *, client=None, input_fn=input):
     choice = "auto"
     try:
@@ -1353,6 +1511,12 @@ def main(argv=None, *, client=None, input_fn=input):
             return 0
         args = parser().parse_args(arguments)
         choice = args.color
+        cloud = (args.cloud or os.environ.get("AZURE_CLOUD") or "global").strip().lower()
+        auth = (args.auth or os.environ.get("AZURE_AUTH") or "auto").strip().lower()
+        _, graph_origin = cloud_endpoints(cloud)
+        if auth not in AUTH_MODES:
+            raise ReviewError(f"Unsupported auth mode '{auth}'. Choose one of: {', '.join(AUTH_MODES)}.")
+        precheck(args)
         offline = (
             (args.command == "diff" and bool(args.other))
             or args.command == "trend"
@@ -1366,23 +1530,11 @@ def main(argv=None, *, client=None, input_fn=input):
             )
         else:
             tenant = env_guid("AZURE_TENANT_ID")
-        cloud = (args.cloud or os.environ.get("AZURE_CLOUD") or "global").strip().lower()
-        auth = (args.auth or os.environ.get("AZURE_AUTH") or "auto").strip().lower()
-        _, graph_origin = cloud_endpoints(cloud)
-        if auth not in AUTH_MODES:
-            raise ReviewError(f"Unsupported auth mode '{auth}'. Choose one of: {', '.join(AUTH_MODES)}.")
-        precheck(args)
         if client is None and not offline:
             if args.demo:
                 client = DemoClient()
             else:
-                scopes = None
-                if auth == "device-code":
-                    need_write = args.command in ("create", "delete", "update", "remind", "stop") and getattr(
-                        args, "apply", False
-                    )
-                    review_scope = "AccessReview.ReadWrite.All" if need_write else "AccessReview.Read.All"
-                    scopes = f"{graph_origin}/RoleManagement.Read.Directory {graph_origin}/{review_scope}"
+                scopes = device_code_scopes(args, graph_origin) if auth == "device-code" else None
                 client = GraphClient(
                     get_token(cloud=cloud, auth=auth, scopes=scopes),
                     cloud=cloud,
@@ -1559,7 +1711,11 @@ def main(argv=None, *, client=None, input_fn=input):
     except (ReviewError, EOFError, KeyboardInterrupt) as error:
         print(
             paint("Error: ", "red", use_color(sys.stderr, choice))
-            + (str(error) if isinstance(error, ReviewError) else "Cancelled. No further requests sent."),
+            + (
+                sanitize_text(error)
+                if isinstance(error, ReviewError)
+                else "Cancelled. No further requests sent."
+            ),
             file=sys.stderr,
         )
         return 1
@@ -1579,7 +1735,18 @@ def cli():  # pragma: no cover - console script entrypoint
         sys.exit(main())
     except BrokenPipeError:
         # Output piped into e.g. head: stop quietly, as other command-line tools do.
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        devnull = None
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass
+        finally:
+            if devnull is not None:
+                try:
+                    os.close(devnull)
+                except OSError:
+                    pass
         sys.exit(1)
 
 

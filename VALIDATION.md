@@ -1,12 +1,12 @@
 # Test results
 
-Validated on 2026-12-21 for `p4pryk/EntraIDAccessReviewTool`.
+Validated on 2026-12-26 for `p4pryk/EntraIDAccessReviewTool`.
 
 ## Automated checks
 
 | Environment | Python | Result |
 | --- | --- | --- |
-| Local Linux, v1.4 (bulk reads, PIM eligible, OIDC/cert/device-code, clouds, lifecycle, policy, SARIF, resolve-names) | 3.12 | 174 tests passed, 99% statement coverage |
+| Local Linux, v1.4 + hardening pass (Graph v1.0 PUT, OIDC/cert/device-code, clouds, lifecycle, policy, SARIF, resolve-names, fuzzing) | 3.12 | 179 tests passed, 98% statement coverage |
 | Local Linux, robustness pass (odd remote shapes, numbered ranges, no-clobber writes) | 3.12 | 159 tests passed, 99% statement coverage |
 | Local Linux, suite with `role`, `reviewers`, `trend` and report charts | 3.13 | 112 tests passed, 99% statement coverage |
 | GitHub Actions / Linux, commit `0f006b2` | 3.11, 3.12, 3.13 | 94 tests passed per version |
@@ -17,11 +17,12 @@ Validated on 2026-12-21 for `p4pryk/EntraIDAccessReviewTool`.
 
 | Quality check | Result |
 | --- | --- |
-| Statement coverage | 98.80% across `app`, `audit`, `entra_access_review`, `policy`, `report`, `schedule` |
+| Statement coverage | 98.00% across `app`, `audit`, `entra_access_review`, `policy`, `report`, `schedule` |
 | Ruff lint and formatting | Passed |
 | Runtime dependency audit | No known vulnerabilities found |
 | Gitleaks history and publication scans | No secrets found |
 | Offline demo walkthrough | Passed |
+| Randomized fuzzing (`fuzz_v14`, `fuzz_deep`) | 0 distinct unhandled crashes |
 | README visuals and local documentation links | Checked |
 
 [GitHub Actions results](https://github.com/p4pryk/EntraIDAccessReviewTool/actions/workflows/ci.yml) provide checks for each published commit.
@@ -35,6 +36,7 @@ The integration test runs the production Graph client and CLI against a real HTT
 - a creation preview with zero write requests;
 - exact confirmation followed by a simulated HTTP 201 response;
 - review listing, definition details and review instances;
+- `PUT` definition update, `sendReminder`, `stop`, PIM eligible queries, and `/directoryObjects/getByIds` against a sovereign cloud (`usgov`) transport;
 - deletion confirmation, target reread and a simulated HTTP 204 response;
 - verification that the confirmed lifecycle sends exactly one POST and one DELETE.
 
@@ -54,7 +56,7 @@ The evidence is separated by environment: review creation and deletion are exerc
 python -m pip install -r requirements-dev.txt
 python -m ruff check .
 python -m ruff format --check .
-python -m pytest --cov=app --cov=entra_access_review --cov-fail-under=90
+python -m pytest --cov=app --cov=report --cov=audit --cov=policy --cov=schedule --cov=entra_access_review --cov-fail-under=90
 python -m pip_audit -r requirements.txt --progress-spinner off
 gitleaks git . --redact --no-banner
 python examples/demo.py

@@ -38,9 +38,14 @@ def tally(decisions):
 
 
 def latest_instance(instances):
-    """The instance that started last; ISO timestamps sort as text."""
-    dated = [i for i in instances if isinstance(i.get("startDateTime"), str)]
-    return max(dated, key=lambda i: i["startDateTime"]) if dated else (instances[-1] if instances else None)
+    """The most relevant recent instance: prefer started/active instances over future NotStarted ones."""
+    valid = [i for i in instances if isinstance(i, dict)]
+    if not valid:
+        return None
+    started = [i for i in valid if str(i.get("status")) != "NotStarted"]
+    pool = started or valid
+    dated = [i for i in pool if isinstance(i.get("startDateTime"), str)]
+    return max(dated, key=lambda i: i["startDateTime"]) if dated else pool[-1]
 
 
 def _group_by_role(items):
@@ -53,7 +58,7 @@ def _group_by_role(items):
 
 
 def _principals_of(items):
-    return sorted({str(a.get("principalId")) for a in items if a.get("principalId")})
+    return sorted({str(a.get("principalId")).lower() for a in items if a.get("principalId")})
 
 
 def _uses_default(client, name):
@@ -65,17 +70,24 @@ def _uses_default(client, name):
     )
 
 
+def _is_auth_denied(error):
+    msg = str(error)
+    return "HTTP 401" in msg or "HTTP 403" in msg
+
+
 def snapshot(client, *, assignments=False, eligible=False, deep=False):
     """Collect one consistent picture of roles and reviews. Extra detail costs extra requests."""
     roles, reviews = client.roles(), client.reviews()
     rows = coverage(roles, reviews)
     if assignments:
         grouped = None
+        bulk_denied = False
         if _uses_default(client, "assignments"):
             try:
                 grouped = _group_by_role(client.all_assignments())
-            except ReviewError:
-                grouped = None
+            except ReviewError as err:
+                bulk_denied = _is_auth_denied(err)
+        per_role_denied = False
         for row in rows:
             role_id = row["role"].get("id")
             if grouped is not None:
@@ -83,19 +95,26 @@ def snapshot(client, *, assignments=False, eligible=False, deep=False):
                 row["assignments"] = len(found)
                 row["principals"] = _principals_of(found)
                 continue
+            if per_role_denied:
+                row["assignments"] = None
+                continue
             try:
                 found = client.assignments(role_id)
                 row["assignments"] = len(found)
                 row["principals"] = _principals_of(found)
-            except ReviewError:
+            except ReviewError as err:
                 row["assignments"] = None
+                if bulk_denied and _is_auth_denied(err):
+                    per_role_denied = True
     if eligible:
         grouped_el = None
+        bulk_el_denied = False
         if _uses_default(client, "eligible_assignments"):
             try:
                 grouped_el = _group_by_role(client.eligible_assignments())
-            except ReviewError:
-                grouped_el = None
+            except ReviewError as err:
+                bulk_el_denied = _is_auth_denied(err)
+        per_role_el_denied = False
         for row in rows:
             role_id = row["role"].get("id")
             if grouped_el is not None:
@@ -105,17 +124,25 @@ def snapshot(client, *, assignments=False, eligible=False, deep=False):
                 row["eligiblePrincipals"] = elig_principals
                 row["principals"] = sorted(set(row.get("principals") or []) | set(elig_principals))
                 continue
+            if per_role_el_denied:
+                row["eligibleAssignments"] = None
+                continue
             try:
                 found = client.eligible_assignments(role_id)
                 row["eligibleAssignments"] = len(found)
                 elig_principals = _principals_of(found)
                 row["eligiblePrincipals"] = elig_principals
                 row["principals"] = sorted(set(row.get("principals") or []) | set(elig_principals))
-            except ReviewError:
+            except ReviewError as err:
                 row["eligibleAssignments"] = None
+                if bulk_el_denied and _is_auth_denied(err):
+                    per_role_el_denied = True
     if deep:
         deepen(client, reviews)
     return {"roles": roles, "reviews": reviews, "coverage": rows}
+
+
+APPLIED_OK = frozenset({"AppliedSuccessfully", "AppliedSuccessfullyButObjectNotFound"})
 
 
 def deepen(client, reviews):
@@ -135,7 +162,7 @@ def deepen(client, reviews):
                 review["decisionCounts"] = tally(items)
                 review["latestDecisions"] = items
                 review["deniedNotApplied"] = sum(
-                    item.get("decision") == "Deny" and str(item.get("applyResult") or "New") == "New"
+                    item.get("decision") == "Deny" and str(item.get("applyResult") or "New") not in APPLIED_OK
                     for item in items
                 )
         except ReviewError:
@@ -479,8 +506,10 @@ def decisions_block(reviews):
             )
         headers = [("Principal", False), ("Decision", False), ("Recommended", False)]
         headers += [("Reviewed by", False), ("Justification", False)]
-        instance = review.get("latestInstance") or {}
-        period = f"{str(instance.get('startDateTime'))[:10]} → {str(instance.get('endDateTime'))[:10]}"
+        instance = review.get("latestInstance") if isinstance(review.get("latestInstance"), dict) else {}
+        start_str = str(instance["startDateTime"])[:10] if instance.get("startDateTime") else "-"
+        end_str = str(instance["endDateTime"])[:10] if instance.get("endDateTime") else "-"
+        period = f"{start_str} → {end_str}"
         blocks.append(
             f"<details><summary><strong>{esc(review.get('displayName'))}</strong>"
             f'<span class="sub"> · {esc(period)} · {len(items)} item(s)</span></summary>'
@@ -499,8 +528,8 @@ def html_report(
     data, *, tenant, generated, demo=False, findings=None, title=None, today=None, days=180, history=None
 ):
     roles, reviews, rows = data["roles"], data["reviews"], data["coverage"]
-    counted = any("assignments" in row for row in rows)
-    has_eligible = any("eligibleAssignments" in row for row in rows)
+    counted = any(row.get("assignments") is not None for row in rows)
+    has_eligible = any(row.get("eligibleAssignments") is not None for row in rows)
     deep = any("latestInstance" in review for review in reviews)
     covered = sum(row["covered"] for row in rows)
     missing = len(rows) - covered
@@ -593,10 +622,11 @@ def html_report(
         ]
         if deep:
             instance = review.get("latestInstance")
-            if instance:
+            if isinstance(instance, dict):
                 state = str(instance.get("status") or "-")
-                span = f"{esc(str(instance.get('startDateTime'))[:10])} → "
-                span += esc(str(instance.get("endDateTime"))[:10])
+                start_str = str(instance["startDateTime"])[:10] if instance.get("startDateTime") else "-"
+                end_str = str(instance["endDateTime"])[:10] if instance.get("endDateTime") else "-"
+                span = f"{esc(start_str)} → {esc(end_str)}"
                 cells.append(f"{span}<br>{badge(state, STATUS_TONES.get(state, 'idle'))}")
                 cells.append(decision_bar(review.get("decisionCounts", {})))
             else:
@@ -604,12 +634,21 @@ def html_report(
         review_rows.append(cells)
 
     marker = '<span class="demo">Fictional demo data</span>' if demo else ""
-    assign_footer = (
-        "Assignment counts include direct active and PIM eligible assignments; group members are not counted."
-        if has_eligible
-        else "Assignment counts are direct active assignments only; eligible assignments and group "
-        "members are not counted."
-    )
+    if counted and has_eligible:
+        assign_footer = (
+            "Assignment counts include direct active and PIM eligible assignments; "
+            "group members are not counted."
+        )
+    elif has_eligible:
+        assign_footer = (
+            "Assignment counts include PIM eligible assignments only; direct active assignments "
+            "and group members were not counted."
+        )
+    else:
+        assign_footer = (
+            "Assignment counts are direct active assignments only; eligible assignments and group "
+            "members are not counted."
+        )
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
@@ -664,8 +703,8 @@ def markdown_report(data, *, tenant, generated, demo=False, findings=None, title
     """The same report for tickets, wikis and pull requests."""
     roles, reviews, rows = data["roles"], data["reviews"], data["coverage"]
     covered = sum(row["covered"] for row in rows)
-    counted = any("assignments" in row for row in rows)
-    has_eligible = any("eligibleAssignments" in row for row in rows)
+    counted = any(row.get("assignments") is not None for row in rows)
+    has_eligible = any(row.get("eligibleAssignments") is not None for row in rows)
     percent = round(100 * covered / len(rows)) if rows else 0
     parts = [
         f"# {md(title or 'Role review coverage')}\n",
@@ -742,11 +781,19 @@ def markdown_report(data, *, tenant, generated, demo=False, findings=None, title
 SARIF_LEVELS = {"high": "error", "medium": "warning", "low": "note"}
 
 
-def sarif_report(findings, *, version, tenant=None):
+def sarif_report(findings, *, version, tenant=None, artifact_uri=None):
     """Build a SARIF v2.1.0 document for GitHub Code Scanning and Azure DevOps."""
     import hashlib
 
     from audit import CHECKS
+
+    # GitHub Code Scanning requires a repo-relative physicalLocation.artifactLocation.uri.
+    raw_uri = (artifact_uri or "entra-access-review").replace("\\", "/")
+    parts = [part for part in raw_uri.split("/") if part and part != "."]
+    if raw_uri.startswith("/") or not parts or ".." in parts or ":" in parts[0]:
+        uri = "entra-access-review"
+    else:
+        uri = "/".join(parts)
 
     rules = []
     for code, (severity, title, needs) in CHECKS.items():
@@ -766,7 +813,8 @@ def sarif_report(findings, *, version, tenant=None):
         subject_id = str(item.get("subjectId") or "-")
         subject = str(item.get("subject") or "-")
         severity = str(item.get("severity") or "medium")
-        fingerprint = hashlib.sha256(f"{code}:{subject_id}".encode()).hexdigest()[:16]
+        fqn = f"{code}/{subject}/{subject_id}" if code == "expired-exception" else f"{code}/{subject_id}"
+        fingerprint = hashlib.sha256(fqn.encode()).hexdigest()[:16]
         props = {
             "severity": severity,
             "subject": subject,
@@ -787,13 +835,17 @@ def sarif_report(findings, *, version, tenant=None):
                 },
                 "locations": [
                     {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": uri},
+                            "region": {"startLine": 1},
+                        },
                         "logicalLocations": [
                             {
                                 "name": subject,
-                                "fullyQualifiedName": f"{code}/{subject_id}",
+                                "fullyQualifiedName": fqn,
                                 "kind": "resource",
                             }
-                        ]
+                        ],
                     }
                 ],
                 "partialFingerprints": {"primaryLocationLineHash": fingerprint},

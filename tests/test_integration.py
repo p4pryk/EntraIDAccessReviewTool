@@ -206,11 +206,11 @@ def test_local_graph_v14_endpoints_over_http(monkeypatch, capsys):
                 return self.reply(200, {"value": [state["instance"]]})
             return self.reply(404, {})
 
-        def do_PATCH(self):
-            state["calls"].append(("PATCH", self.path))
+        def do_PUT(self):
+            state["calls"].append(("PUT", self.path))
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state["review"].update(body)
-            return self.reply(200, state["review"])
+            return self.reply(204)
 
         def do_POST(self):
             state["calls"].append(("POST", self.path))
